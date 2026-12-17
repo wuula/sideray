@@ -76,7 +76,11 @@ import Testing
                 Persona.companionFormat,
                 Persona.companionImageRules(web: true, generate: true),
                 ToolRegistry.guidance,
+                ToolRegistry.webGuidance,
                 MemoryExtractor.rules,
+                SettingsHelp.webAccess.text,
+                SettingsHelp.webModel.text,
+                SettingsHelp.mcp.text,
                 SettingsHelp.realtimeVoice.text,
                 SettingsHelp.avatar.text,
                 SettingsHelp.companion.text,
@@ -101,11 +105,6 @@ import Testing
 
             let msg = WatcherPolicy.userMessage(trigger: .keyframe, context: block)
             #expect(msg.contains("[Trigger]") && msg.hasSuffix("Output JSON only as instructed."))
-
-            let cand = WatcherDecision(speak: true, urgency: .medium, line: "Check that flag", topic: "typo",
-                                       reason: "Wrong flag", needsDeepLook: false, seen: "Terminal command")
-            let verify = WatcherPolicy.verifyMessage(user: msg, candidate: cand)
-            #expect(verify.contains("[Needs verification]") && verify.components(separatedBy: "Output JSON only as instructed.").count == 2)
         }
     }
 }

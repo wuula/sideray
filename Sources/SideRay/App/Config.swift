@@ -19,6 +19,8 @@ struct SideRayConfig: Codable, Equatable, Sendable {
     var memory: MemoryConfig = MemoryConfig()
     /// Same shape as Claude Desktop's `mcpServers`, plus an optional `trust`.
     var mcpServers: [String: MCPServerConfig]
+    /// Web search + page reading in conversations (free Exa by default; `roles.search` = a web-capable model).
+    var web: WebConfig = WebConfig()
 
     static let `default` = SideRayConfig(
         providers: [
@@ -50,6 +52,7 @@ struct SideRayConfig: Codable, Equatable, Sendable {
         self.actions = actions
         self.mcpServers = mcpServers
         self.memory = MemoryConfig()
+        self.web = WebConfig()
     }
 
     init(from decoder: Decoder) throws {
@@ -67,11 +70,13 @@ struct SideRayConfig: Codable, Equatable, Sendable {
         actions = try c.value(.actions, default: d.actions)
         mcpServers = try c.value(.mcpServers, default: d.mcpServers)
         memory = try c.value(.memory, default: d.memory)
+        web = try c.value(.web, default: d.web)
     }
 }
 
 struct MemoryConfig: Codable, Equatable, Sendable {
-    var enabled = false
+    /// On by default: a friend remembers (stored only on this Mac; the "never store" list still applies).
+    var enabled = true
     /// Once a day, infer interests / ongoing work from the previous day's (non-private) window titles.
     var learnFromBrowsing = true
     /// Oldest facts are dropped beyond this.
@@ -128,7 +133,7 @@ struct RoleConfig: Codable, Equatable, Sendable {
     var hedgeAfterSeconds: Double? = nil
     /// Give up on a provider that produced nothing for this long. Default: 10s watcher, 20s others.
     var firstEventTimeoutSeconds: Double? = nil
-    /// Optional roles (realtime, live) can be switched off without losing their settings.
+    /// Optional roles (realtime, live, image) can be switched off without losing their settings.
     /// nil = on (configs written before this flag existed keep working).
     var enabled: Bool? = nil
 
@@ -184,15 +189,15 @@ struct RolesConfig: Codable, Equatable, Sendable {
     var watcher = RoleConfig(provider: "claude", model: "claude-haiku-5-5", effort: "low")
     var chat = RoleConfig(provider: "claude", model: "claude-opus-5-5", effort: "low")
     var realtime: RoleConfig? = nil
-    /// Optional stronger model that double-checks screenshot-based proactive remarks before they're spoken
-    /// (and handles `needsDeepLook`). Absent = no verification.
-    var verifier: RoleConfig? = nil
     /// Optional persistent streaming session for the proactive watcher (Gemini Live): keyframes are pushed
     /// into one long-lived session instead of re-sending prompt + screenshot per decision. Off unless configured.
     var live: RoleConfig? = nil
     /// Optional image generation (OpenAI-compatible `POST {baseURL}/images/generations`) for pictures in
     /// small talk. `extraBody` is merged into the request (e.g. `{"size": "1024x1024"}`). Off unless configured.
     var image: RoleConfig? = nil
+    /// Optional web-capable model for `web_search` (OpenAI Responses API + its built-in `web_search` tool).
+    /// Off / unset = the free search (Exa). See `WebSearch`.
+    var search: RoleConfig? = nil
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -201,9 +206,9 @@ struct RolesConfig: Codable, Equatable, Sendable {
         watcher = try c.value(.watcher, default: d.watcher)
         chat = try c.value(.chat, default: d.chat)
         realtime = try c.decodeIfPresent(RoleConfig.self, forKey: .realtime)
-        verifier = try c.decodeIfPresent(RoleConfig.self, forKey: .verifier)
         live = try c.decodeIfPresent(RoleConfig.self, forKey: .live)
         image = try c.decodeIfPresent(RoleConfig.self, forKey: .image)
+        search = try c.decodeIfPresent(RoleConfig.self, forKey: .search)
     }
 }
 
@@ -218,6 +223,8 @@ struct InterruptConfig: Codable, Equatable, Sendable {
     var maxPerHour: Int? = 4
     /// 0 = no cooldown.
     var cooldownSeconds: Double = 300
+    /// Starting threshold. With `adaptiveThreshold` the gate moves it per channel (screen / error / pre-send) from
+    /// the user's reactions — there's no frequency setting (`InterruptGate.channelShift`).
     var minUrgency: Urgency = .medium
     var quietWhenFullscreen = true
     var quietWhenTyping = true
@@ -307,13 +314,17 @@ struct HotkeyConfig: Codable, Equatable, Sendable {
 struct UIConfig: Codable, Equatable, Sendable {
     var captionLingerSeconds: Double = 4
     var transcriptMaxLines = 12
-    var speakTypedReplies = false
+    /// Typed questions (⌥Space, chat window): read the answer's lead aloud too (details are never spoken).
+    var speakAnswers = true
     /// Proactive remarks: speak them (true) or caption only (false).
     var speakRemarks = true
     /// Her figure parked at the screen edge (click → chat window). Static when idle.
     var showAvatar = true
-    /// Use the pictures in ~/.sideray/avatar/ instead of the built-in character.
-    var customAvatar = false
+    /// Docked figure: a small gesture in place every several seconds while idle (blink, breath, tilt…; `AvatarFidget`).
+    /// Off = completely still until she talks or you touch her.
+    var avatarIdleMotion = true
+    /// Which look she wears: a folder name under ~/.sideray/avatars/, or "" for the built-in character.
+    var avatar = ""
     /// App & companion language: "auto" (follows macOS), "zh" (Simplified Chinese), or "en" (English).
     var language: AppLanguageSetting = .auto
 
@@ -323,12 +334,19 @@ struct UIConfig: Codable, Equatable, Sendable {
         let d = UIConfig()
         captionLingerSeconds = try c.value(.captionLingerSeconds, default: d.captionLingerSeconds)
         transcriptMaxLines = try c.value(.transcriptMaxLines, default: d.transcriptMaxLines)
-        speakTypedReplies = try c.value(.speakTypedReplies, default: d.speakTypedReplies)
+        speakAnswers = try c.value(.speakAnswers, default: d.speakAnswers)
         speakRemarks = try c.value(.speakRemarks, default: d.speakRemarks)
         showAvatar = try c.value(.showAvatar, default: d.showAvatar)
-        customAvatar = try c.value(.customAvatar, default: d.customAvatar)
+        avatarIdleMotion = try c.value(.avatarIdleMotion, default: d.avatarIdleMotion)
+        avatar = try c.value(.avatar, default: d.avatar)
+        // Older configs: `customAvatar: true` meant the single ~/.sideray/avatar/ folder, which is moved into the library.
+        if try decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(Bool.self, forKey: .customAvatar) == true,
+           !c.contains(.avatar) {
+            avatar = AvatarLibrary.legacyName
+        }
         language = try c.value(.language, default: d.language)
     }
+    private enum LegacyKeys: String, CodingKey { case customAvatar }
 }
 
 struct VoiceConfig: Codable, Equatable, Sendable {
@@ -425,19 +443,24 @@ struct WatcherConfig: Codable, Equatable, Sendable {
     var maxTokens = 2048
     var errorRadar = true
     var preSendCheck = true
+    /// Tips: technical suggestions (better approaches, pitfalls, recommendations) at pauses and when stuck.
+    /// Frequency adapts to tip value and reactions (no setting). nil = automatic: on once the activity log shows
+    /// the user writes code (`UsageProfile.isDeveloper`); true / false = the user's explicit choice.
+    var tips: Bool? = nil
     var preSendPauseSeconds: Double = 2.5
     var dailyGoalPrompt = true
-    /// Auto end-of-day debrief after this local time ("HH:mm"); null = only from the menu.
+    /// Auto end-of-day debrief; null = only from the menu. When on, it's written when the user winds down for the
+    /// day (learned from their rhythm, `Debrief.isDue`); this time is only the fallback until there's enough history.
     var debriefTime: String? = "18:30"
-    /// Max wait for `roles.verifier`'s second opinion; on timeout/failure the first verdict stands.
-    var verifyTimeoutSeconds: Double = 12
+    /// Max wait for the chat model's `needsDeepLook` second look; on timeout/failure the first verdict stands.
+    var deepLookTimeoutSeconds: Double = 12
     /// Friend mode: unprompted small talk at natural moments (optional, off by default).
     var companion = CompanionConfig()
 
     private enum CodingKeys: String, CodingKey {
         case enabled, appSettleSeconds, heartbeatMinutes, minCallIntervalSeconds, idleStopSeconds, sampleSilentRate
         case maxTokens, errorRadar, preSendCheck, preSendPauseSeconds, dailyGoalPrompt, debriefTime
-        case verifyTimeoutSeconds, companion
+        case deepLookTimeoutSeconds, companion, tips
     }
 
     init() {}
@@ -454,9 +477,10 @@ struct WatcherConfig: Codable, Equatable, Sendable {
         maxTokens = try c.value(.maxTokens, default: d.maxTokens)
         errorRadar = try c.value(.errorRadar, default: d.errorRadar)
         preSendCheck = try c.value(.preSendCheck, default: d.preSendCheck)
+        tips = try c.decodeIfPresent(Bool.self, forKey: .tips)
         preSendPauseSeconds = try c.value(.preSendPauseSeconds, default: d.preSendPauseSeconds)
         dailyGoalPrompt = try c.value(.dailyGoalPrompt, default: d.dailyGoalPrompt)
-        verifyTimeoutSeconds = try c.value(.verifyTimeoutSeconds, default: d.verifyTimeoutSeconds)
+        deepLookTimeoutSeconds = try c.value(.deepLookTimeoutSeconds, default: d.deepLookTimeoutSeconds)
         debriefTime = c.contains(.debriefTime) ? try c.decodeIfPresent(String.self, forKey: .debriefTime) : d.debriefTime
     }
 
@@ -472,30 +496,39 @@ struct WatcherConfig: Codable, Equatable, Sendable {
         try c.encode(maxTokens, forKey: .maxTokens)
         try c.encode(errorRadar, forKey: .errorRadar)
         try c.encode(preSendCheck, forKey: .preSendCheck)
+        try c.encodeIfPresent(tips, forKey: .tips)
         try c.encode(preSendPauseSeconds, forKey: .preSendPauseSeconds)
         try c.encode(dailyGoalPrompt, forKey: .dailyGoalPrompt)
         try c.encode(debriefTime, forKey: .debriefTime)
-        try c.encode(verifyTimeoutSeconds, forKey: .verifyTimeoutSeconds)
+        try c.encode(deepLookTimeoutSeconds, forKey: .deepLookTimeoutSeconds)
         try c.encode(companion, forKey: .companion)
     }
 }
 
 /// Friend mode. Defaults follow what companion-app communities reward: few messages, always with a
-/// concrete reason, backing off when ignored.
+/// concrete reason, backing off when told to (Esc), not when merely unanswered.
 struct CompanionConfig: Codable, Equatable, Sendable {
-    var enabled = false
-    /// Minimum gap between two small-talk remarks; doubles per ignored remark (up to 8×).
+    /// On by default: she's a friend first, the pace adapts to how the user reacts.
+    var enabled = true
+    /// Starting pace, not a user setting (no UI; JSON / weekly review only). `CompanionGate` adapts it: replies
+    /// shorten the gap (down to 10 min) and raise the day's budget (up to 2×); each Esc doubles the gap (up to 8×).
+    /// Not replying doesn't count.
     var minGapMinutes: Double = 30
     var maxPerDay = 6
-    /// No small talk in this local time window ("HH:mm"; may wrap midnight). Either nil = no quiet hours.
-    var quietStart: String? = "23:00"
-    var quietEnd: String? = "09:00"
+    // No quiet-hours setting: late at night (learned from the user's own rhythm, `DayRhythm`) she still talks if
+    // they're up, but captions only and at half the pace. Old `quietStart` / `quietEnd` keys are ignored.
     /// Mean of the randomized "just chat" moment (exponential, clamped to 15–120 min). 0 = off.
     var ambientMeanMinutes: Double = 45
     /// No input for this long, then activity again → "welcome back" moment.
     var awayMinutes: Double = 10
     /// Continuous non-leisure work this long, then a switch to leisure → "taking a break" moment.
     var focusMinutes: Double = 45
+    /// No ambient small talk after 20+ min of continuous work (Clippy's lesson) — unless the user has been replying
+    /// to small talk while working lately (`CompanionGate.focusWelcome`). JSON only; false = never hold back for
+    /// focus (still never mid-typing). "back" / "break" moments aren't affected either way.
+    var quietWhenFocused = true
+    /// Moved to another site/app and stayed 20 s → a task-boundary moment, at most once per this many minutes. 0 = off.
+    var switchMinutes: Double = 0
     /// P8: now and then leave a link / video card about one of the user's interests in the inbox (no popup).
     var sharesEnabled = false
     var sharesPerDay = 2
@@ -503,10 +536,11 @@ struct CompanionConfig: Codable, Equatable, Sendable {
     var shareGapHours: Double = 4
     /// Small talk may come with a picture (web photo, or AI-drawn when `roles.image` is set up).
     var chatImages = false
+    /// Starting point only: replies to picture remarks raise it, Esc lowers it (`ChatImageBudget.limit`).
     var imagesPerDay = 3
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, minGapMinutes, maxPerDay, quietStart, quietEnd, ambientMeanMinutes, awayMinutes, focusMinutes
+        case enabled, minGapMinutes, maxPerDay, ambientMeanMinutes, awayMinutes, focusMinutes, quietWhenFocused, switchMinutes
         case sharesEnabled, sharesPerDay, shareGapHours, chatImages, imagesPerDay
     }
 
@@ -517,11 +551,11 @@ struct CompanionConfig: Codable, Equatable, Sendable {
         enabled = try c.value(.enabled, default: d.enabled)
         minGapMinutes = try c.value(.minGapMinutes, default: d.minGapMinutes)
         maxPerDay = try c.value(.maxPerDay, default: d.maxPerDay)
-        quietStart = c.contains(.quietStart) ? try c.decodeIfPresent(String.self, forKey: .quietStart) : d.quietStart
-        quietEnd = c.contains(.quietEnd) ? try c.decodeIfPresent(String.self, forKey: .quietEnd) : d.quietEnd
         ambientMeanMinutes = try c.value(.ambientMeanMinutes, default: d.ambientMeanMinutes)
         awayMinutes = try c.value(.awayMinutes, default: d.awayMinutes)
         focusMinutes = try c.value(.focusMinutes, default: d.focusMinutes)
+        quietWhenFocused = try c.value(.quietWhenFocused, default: d.quietWhenFocused)
+        switchMinutes = try c.value(.switchMinutes, default: d.switchMinutes)
         sharesEnabled = try c.value(.sharesEnabled, default: d.sharesEnabled)
         sharesPerDay = try c.value(.sharesPerDay, default: d.sharesPerDay)
         shareGapHours = try c.value(.shareGapHours, default: d.shareGapHours)
@@ -529,22 +563,23 @@ struct CompanionConfig: Codable, Equatable, Sendable {
         imagesPerDay = try c.value(.imagesPerDay, default: d.imagesPerDay)
     }
 
-    /// Explicit `null` for the quiet-hour bounds (missing key = default).
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(enabled, forKey: .enabled)
-        try c.encode(minGapMinutes, forKey: .minGapMinutes)
-        try c.encode(maxPerDay, forKey: .maxPerDay)
-        try c.encode(quietStart, forKey: .quietStart)
-        try c.encode(quietEnd, forKey: .quietEnd)
-        try c.encode(ambientMeanMinutes, forKey: .ambientMeanMinutes)
-        try c.encode(awayMinutes, forKey: .awayMinutes)
-        try c.encode(focusMinutes, forKey: .focusMinutes)
-        try c.encode(sharesEnabled, forKey: .sharesEnabled)
-        try c.encode(sharesPerDay, forKey: .sharesPerDay)
-        try c.encode(shareGapHours, forKey: .shareGapHours)
-        try c.encode(chatImages, forKey: .chatImages)
-        try c.encode(imagesPerDay, forKey: .imagesPerDay)
+}
+
+struct WebConfig: Codable, Equatable, Sendable {
+    /// Offer `web_search` / `fetch_page` to the chat model (only used when it decides it needs the web).
+    var enabled = true
+    /// Results per free search.
+    var maxResults = 5
+    /// `"<server>/<tool>"`: an MCP server's search tool used behind `web_search` instead of the built-in Exa.
+    var searchTool: String?
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = WebConfig()
+        enabled = try c.value(.enabled, default: d.enabled)
+        maxResults = try c.value(.maxResults, default: d.maxResults)
+        searchTool = try c.decodeIfPresent(String.self, forKey: .searchTool)
     }
 }
 
@@ -588,6 +623,8 @@ struct MCPServerConfig: Codable, Equatable, Sendable {
     var headers: [String: String]?
     var trust: Trust?
     var disabled: Bool?
+    /// Treat every tool as read-only even without `readOnlyHint` (set by presets of servers known to only read).
+    var assumeReadOnly: Bool?
     /// Resource URIs read into the watcher's context (e.g. today's calendar), refreshed every few minutes.
     var contextResources: [String]?
 }

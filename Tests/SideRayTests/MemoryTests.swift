@@ -168,7 +168,7 @@ private func ids() -> () -> String {
 
     @Test func configDefaults() throws {
         let m = try ConfigCodec.decode(Data("{}".utf8)).memory
-        #expect(m == MemoryConfig() && !m.enabled && m.learnFromBrowsing && m.factsInPrompt == 8)
+        #expect(m == MemoryConfig() && m.enabled && m.learnFromBrowsing && m.factsInPrompt == 8)   // on by default
         let on = try ConfigCodec.decode(Data(#"{"memory": {"enabled": true, "learnFromBrowsing": false}}"#.utf8)).memory
         #expect(on.enabled && !on.learnFromBrowsing && on.maxFacts == 300)
     }

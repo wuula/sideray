@@ -2,12 +2,12 @@ import Foundation
 
 // Fixed regression suite for everything whose quality depends on the model: proactive judgment, small talk,
 // memory extraction. Cases live in evals/cases/*.json; `SideRay --eval` runs them against any configured model
-// and scores the outcome the app would act on (after deep look, the repeat guard and the verifier).
+// and scores the outcome the app would act on (after deep look and the repeat guard).
 // The gate's budget/cooldown is runtime state and deliberately not part of the score.
 // Pure parts here (decoding, scoring, summary) are unit-tested; I/O lives in App/EvalRunner.swift.
 
 struct EvalCase: Decodable, Sendable, Equatable {
-    enum Kind: String, Decodable, Sendable { case watch, chat, memory }
+    enum Kind: String, Decodable, Sendable { case watch, chat, tip, memory }
 
     var id: String
     var kind: Kind
@@ -133,9 +133,10 @@ struct EvalCase: Decodable, Sendable, Equatable {
         switch kind {
         case .memory:
             if conversation == nil && browsing == nil { p.append("记忆用例需要 conversation 或 browsing") }
-        case .watch, .chat:
+        case .watch, .chat, .tip:
             if context == nil { p.append("需要 context") }
             if kind == .chat, let t = trigger, !t.hasPrefix("chat") { p.append("闲聊用例的 trigger 要以 chat 开头") }
+            if kind == .tip, let t = trigger, !t.hasPrefix("tip") { p.append("建议用例的 trigger 要以 tip 开头") }
         }
         if expect == Expect() { p.append("expect 是空的，什么都不检查") }
         return p
@@ -258,12 +259,11 @@ struct EvalResult: Sendable {
     var kind: EvalCase.Kind
     var run: Int
     var outcome: EvalOutcome
-    /// The fast model alone (before deep look / repeat guard / verifier); nil for memory cases.
+    /// The fast model alone (before deep look / repeat guard); nil for memory cases.
     var firstPass: EvalOutcome?
     /// Fast model latency (memory: the whole extraction).
     var ms: Int
-    var verifyMs: Int?
-    /// What it would have said (or "沉默"), plus pipeline notes ("复核否决", "重复拦截"…).
+    /// What it would have said (or "沉默"), plus pipeline notes ("深看", "重复拦截"…).
     var said: String
     var notes: [String] = []
     /// False when code decided without asking any model (e.g. ErrorRadar didn't fire) — kept out of latency stats.
@@ -314,13 +314,13 @@ struct EvalSummary: Sendable, Equatable {
 
     var text: String {
         var s = "通过 \(passed)/\(total)（\(Self.pct(passed, total))）"
-        let labels: [(EvalCase.Kind, String)] = [(.watch, "提醒"), (.chat, "闲聊"), (.memory, "记忆")]
+        let labels: [(EvalCase.Kind, String)] = [(.watch, "提醒"), (.chat, "闲聊"), (.tip, "建议"), (.memory, "记忆")]
         let parts = labels.compactMap { k, l in byKind[k].map { "\(l) \($0.0)/\($0.1)" } }
         if !parts.isEmpty { s += "  " + parts.joined(separator: "  ") }
         let fails = EvalFailure.allCases.compactMap { f in byFailure[f].map { "\(f.rawValue) \($0)" } }
         if !fails.isEmpty { s += "\n  失败：" + fails.joined(separator: "  ") }
         if firstPassTotal > 0 {
-            s += "\n  只看初判（不含深看、重复拦截、复核）：\(firstPassPassed)/\(firstPassTotal)（\(Self.pct(firstPassPassed, firstPassTotal))）"
+            s += "\n  只看初判（不含深看、重复拦截）：\(firstPassPassed)/\(firstPassTotal)（\(Self.pct(firstPassPassed, firstPassTotal))）"
         }
         if p50 > 0 { s += "\n  判断耗时 p50 \(p50)ms  p90 \(p90)ms" }
         return s
@@ -332,7 +332,7 @@ extension String {
 }
 
 extension WatchTrigger {
-    /// `--watch-once` / eval case syntax: keyframe | heartbeat | error:<text> | send:<text> | chat[:back|break|ambient].
+    /// `--watch-once` / eval case syntax: keyframe | heartbeat | error:<text> | send:<text> | chat[:back|break|switch|ambient] | tip[:pause|stuck].
     static func parseCLI(_ raw: String) -> WatchTrigger {
         if raw.hasPrefix("error:") { return .errorText(String(raw.dropFirst(6))) }
         if raw.hasPrefix("send:") { return .preSend(String(raw.dropFirst(5))) }
@@ -342,8 +342,12 @@ extension WatchTrigger {
             switch raw.dropFirst(4).drop(while: { $0 == ":" }) {
             case "back": return .chat(.back(minutes: 25))
             case "break": return .chat(.breakAfterFocus(app: "Xcode", minutes: 60))
+            case "switch": return .chat(.switched(from: "Xcode", to: "Safari"))
             default: return .chat(.ambient)
             }
+        }
+        if raw.hasPrefix("tip") {
+            return raw.hasSuffix("stuck") ? .tip(.stuck) : .tip(.pause(app: "Code"))
         }
         return .heartbeat
     }

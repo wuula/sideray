@@ -10,10 +10,14 @@ final class KeyPanel: NSPanel {
 
 /// `transcript` mode: Option+Space opens a one-line input under the notch; replies expand below it
 /// as compact, selectable, copyable multi-line text. No auto-fade — closes on Esc or click outside.
+/// When her figure is docked on this space it's a speech bubble beside her instead: the input row level with
+/// her, the transcript growing into the screen (up when she's on the lower half, down otherwise).
 @MainActor
-final class InputBar: NSObject, NSTextFieldDelegate, NSWindowDelegate {
+final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate {
     var onSubmit: ((String) -> Void)?
     var onClose: (() -> Void)?
+    /// Its frame changed (opened, grew, moved, closed) — the caption bubble re-checks it's not in the way.
+    var onLayout: (() -> Void)?
     var maxLines = 12
 
     private let panel: KeyPanel
@@ -23,11 +27,30 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     private let scroll = NSScrollView()
     private let textView = NSTextView()
     private var outsideClickMonitor: Any?
-    private var replyStart = 0
+    /// The transcript, re-rendered as a whole on every change (it's short): replies show their lead and a
+    /// "Details ›" link that expands the rest in place (`ReplyParts`).
+    private enum Entry {
+        case question(String)
+        case status(String)
+        case reply(String, expanded: Bool)
+        case error(String)
+    }
+    private var entries: [Entry] = []
+    private var current: Int?          // the reply being streamed into
+    private var streaming = false
     private var top: CGFloat = 0
     private var screenMidX: CGFloat = 0
+    /// Where her docked figure is (nil = not on screen here → under the menu bar).
+    var anchor: () -> DockAnchor? = { nil }
+    private var docked: DockAnchor?
+    /// Shown as a bubble beside her (the confirm panel then stays at the top instead of stacking under it).
+    var isDocked: Bool { isVisible && docked != nil }
+    /// Screen frame while shown as a bubble beside her.
+    var dockedFrame: NSRect? { isDocked ? panel.frame : nil }
 
-    private let width: CGFloat = 640
+    private let topWidth: CGFloat = 640
+    private let dockedWidth: CGFloat = 460
+    private var width: CGFloat { docked == nil ? topWidth : dockedWidth }
     private let fieldHeight: CGFloat = 44
     private let bodyFont = NSFont.systemFont(ofSize: 14)
 
@@ -73,6 +96,9 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         textView.textContainer?.widthTracksTextView = true
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
+        textView.delegate = self
+        textView.linkTextAttributes = [.foregroundColor: NSColor.controlAccentColor,
+                                       .cursor: NSCursor.pointingHand]
         scroll.documentView = textView
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -100,7 +126,8 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         let screen = HUDGeometry.screen()
         top = HUDGeometry.top(of: screen)
         screenMidX = screen.frame.midX
-        if textView.string.isEmpty { setBodyVisible(false) }
+        docked = anchor()
+        if entries.isEmpty { setBodyVisible(false) }
         relayout()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
@@ -117,43 +144,95 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         outsideClickMonitor = nil
         panel.orderOut(nil)
         field.stringValue = ""
+        entries = []
+        current = nil
+        streaming = false
         textView.string = ""
         captureHandler = nil
         field.placeholderString = defaultPlaceholder
+        onLayout?()
         onClose?()
     }
 
     // MARK: Transcript
 
     func beginReply(question: String) {
-        let ts = textView.textStorage!
-        if ts.length > 0 { ts.append(NSAttributedString(string: "\n\n")) }
-        ts.append(NSAttributedString(string: "› " + question + "\n", attributes: [
-            .font: bodyFont, .foregroundColor: NSColor.secondaryLabelColor]))
-        replyStart = ts.length
-        ts.append(NSAttributedString(string: "…", attributes: replyAttrs))
+        entries.append(.question(question))
+        entries.append(.reply("", expanded: false))
+        current = entries.count - 1
+        streaming = true
         setBodyVisible(true)
-        relayout()
+        render()
     }
 
     func updateReply(_ full: String) {
-        let ts = textView.textStorage!
-        ts.replaceCharacters(in: NSRange(location: replyStart, length: ts.length - replyStart),
-                             with: NSAttributedString(string: full, attributes: replyAttrs))
-        relayout()
-        textView.scrollToEndOfDocument(nil)
+        guard let i = current, case .reply(_, let expanded) = entries[i] else { return }
+        entries[i] = .reply(full, expanded: expanded)
+        render()
     }
 
     func finishReply(_ full: String?, error: String? = nil) {
-        if let error {
-            let ts = textView.textStorage!
-            ts.replaceCharacters(in: NSRange(location: replyStart, length: ts.length - replyStart),
-                                 with: NSAttributedString(string: "⚠︎ " + error, attributes: [
-                                    .font: bodyFont, .foregroundColor: NSColor.systemRed]))
-            relayout()
-        } else if let full {
-            updateReply(full)
+        streaming = false
+        guard let i = current else { return }
+        if let error { entries[i] = .error(error) } else if let full { updateReply(full); return }
+        render()
+    }
+
+    /// "Details ›" / "Collapse" in a reply.
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let url = link as? URL, url.scheme == Self.detailsScheme, let i = Int(url.host ?? url.path),
+              entries.indices.contains(i), case .reply(let full, let expanded) = entries[i] else { return false }
+        entries[i] = .reply(full, expanded: !expanded)
+        render(scrollTo: i)
+        panel.makeFirstResponder(field)   // keep Enter / typing going to the input field
+        return true
+    }
+
+    private static let detailsScheme = "sideray-details"
+
+    /// Self-test: expand/collapse the latest reply's details as if its link were clicked. false = it has none.
+    @discardableResult func toggleLastDetails() -> Bool {
+        guard let i = current, case .reply(let full, _) = entries[i], ReplyParts(full).details != nil,
+              let url = URL(string: "\(Self.detailsScheme)://\(i)") else { return false }
+        return textView(textView, clickedOnLink: url, at: 0)
+    }
+
+    /// Rebuild the transcript. Scrolls to the end, or to reply `scrollTo` when one was just expanded.
+    private func render(scrollTo: Int? = nil) {
+        let out = NSMutableAttributedString()
+        var anchor: NSRange?
+        for (i, e) in entries.enumerated() {
+            switch e {
+            case .question(let q):
+                if out.length > 0 { out.append(NSAttributedString(string: "\n\n")) }
+                out.append(NSAttributedString(string: "› " + q + "\n", attributes: [
+                    .font: bodyFont, .foregroundColor: NSColor.secondaryLabelColor]))
+            case .status(let line):
+                out.append(NSAttributedString(string: line + "\n", attributes: [
+                    .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.tertiaryLabelColor]))
+            case .reply(let full, let expanded):
+                let start = out.length
+                let parts = ReplyParts(full, streaming: streaming && i == current)
+                out.append(NSAttributedString(string: parts.lead.isEmpty ? "…" : parts.lead, attributes: replyAttrs))
+                if let details = parts.details {
+                    if expanded {
+                        out.append(NSAttributedString(string: "\n\n" + details, attributes: replyAttrs))
+                    }
+                    var link = replyAttrs
+                    link[.link] = URL(string: "\(Self.detailsScheme)://\(i)")
+                    out.append(NSAttributedString(string: expanded ? "\n" : "  ", attributes: replyAttrs))
+                    out.append(NSAttributedString(string: expanded ? L10n.s("收起", "Collapse") : L10n.s("详情 ›", "Details ›"),
+                                                  attributes: link))
+                }
+                if i == scrollTo { anchor = NSRange(location: start, length: 0) }
+            case .error(let err):
+                out.append(NSAttributedString(string: "⚠︎ " + err, attributes: [
+                    .font: bodyFont, .foregroundColor: NSColor.systemRed]))
+            }
         }
+        textView.textStorage?.setAttributedString(out)
+        relayout()
+        if let anchor { textView.scrollRangeToVisible(anchor) } else { textView.scrollToEndOfDocument(nil) }
     }
 
     private var replyAttrs: [NSAttributedString.Key: Any] {
@@ -169,23 +248,56 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         scroll.isHidden = !v
     }
 
+    /// Follow her when she's dragged while the bar is open.
+    func reanchor() {
+        guard isVisible else { return }
+        docked = anchor()
+        relayout()
+    }
+
     private func relayout() {
         let pad: CGFloat = 14
         var bodyHeight: CGFloat = 0
         if !scroll.isHidden, let lm = textView.layoutManager, let tc = textView.textContainer {
             textView.frame.size.width = width - pad * 2
-            lm.ensureLayout(for: tc)
+            lm.ensureLayout(forCharacterRange: NSRange(location: 0, length: textView.textStorage?.length ?? 0))
             let used = lm.usedRect(for: tc).height + 6
             let lineH = lm.defaultLineHeight(for: bodyFont) + 2
             bodyHeight = min(used, lineH * CGFloat(maxLines))
         }
-        let total = fieldHeight + (bodyHeight > 0 ? bodyHeight + 12 : 0)
-        let frame = NSRect(x: screenMidX - width / 2, y: top - total, width: width, height: total)
-        panel.setFrame(frame, display: true)
-        background.frame = NSRect(origin: .zero, size: frame.size)
-        field.frame = NSRect(x: pad, y: total - fieldHeight + 11, width: width - pad * 2, height: 22)
-        divider.frame = NSRect(x: pad, y: total - fieldHeight, width: width - pad * 2, height: 1)
-        scroll.frame = NSRect(x: pad, y: 6, width: width - pad * 2, height: bodyHeight)
+        if let docked {
+            let radius: CGFloat = 14
+            let g = BubbleGeometry.placeGrowing(width: width, row: fieldHeight, extra: bodyHeight, spacing: 12,
+                                                anchor: docked, radius: radius)
+            let frame = g.placement.frame, total = frame.height
+            let x0 = (g.placement.tailOnLeft ? BubbleGeometry.tail : 0) + pad
+            panel.setFrame(frame, display: true)
+            background.frame = NSRect(origin: .zero, size: frame.size)
+            background.layer?.cornerRadius = 0
+            background.maskImage = BubbleGeometry.mask(size: frame.size, radius: radius,
+                                                       tailOnLeft: g.placement.tailOnLeft, tailY: g.placement.tailY)
+            if g.growsUp {   // field at the bottom (level with her), transcript above it
+                field.frame = NSRect(x: x0, y: 11, width: width - pad * 2, height: 22)
+                divider.frame = NSRect(x: x0, y: fieldHeight - 1, width: width - pad * 2, height: 1)
+                scroll.frame = NSRect(x: x0, y: fieldHeight + 6, width: width - pad * 2, height: g.extra)
+            } else {
+                field.frame = NSRect(x: x0, y: total - fieldHeight + 11, width: width - pad * 2, height: 22)
+                divider.frame = NSRect(x: x0, y: total - fieldHeight, width: width - pad * 2, height: 1)
+                scroll.frame = NSRect(x: x0, y: 6, width: width - pad * 2, height: g.extra)
+            }
+        } else {
+            let total = fieldHeight + (bodyHeight > 0 ? bodyHeight + 12 : 0)
+            let frame = NSRect(x: screenMidX - width / 2, y: top - total, width: width, height: total)
+            panel.setFrame(frame, display: true)
+            background.frame = NSRect(origin: .zero, size: frame.size)
+            background.maskImage = nil
+            background.layer?.cornerRadius = 14
+            field.frame = NSRect(x: pad, y: total - fieldHeight + 11, width: width - pad * 2, height: 22)
+            divider.frame = NSRect(x: pad, y: total - fieldHeight, width: width - pad * 2, height: 1)
+            scroll.frame = NSRect(x: pad, y: 6, width: width - pad * 2, height: bodyHeight)
+        }
+        panel.invalidateShadow()
+        onLayout?()
     }
 
     // MARK: Delegates
@@ -240,13 +352,9 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     func setFieldText(_ s: String) { field.stringValue = s }
 
     func noteStatus(_ line: String) {
-        let ts = textView.textStorage!
-        let insertAt = replyStart
-        let status = NSAttributedString(string: line + "\n", attributes: [
-            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.tertiaryLabelColor])
-        ts.insert(status, at: insertAt)
-        replyStart += status.length
-        relayout()
-        textView.scrollToEndOfDocument(nil)
+        guard let i = current else { return }
+        entries.insert(.status(line), at: i)   // tool steps go between the question and the answer
+        current = i + 1
+        render()
     }
 }

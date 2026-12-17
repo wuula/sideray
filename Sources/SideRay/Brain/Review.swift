@@ -108,7 +108,7 @@ enum Review {
 
             There are two independent categories of remarks — evaluate them separately:
             - reminder: useful alerts (errors, goal drift, pre-send checks), controlled by the interrupt settings above.
-            - chat: casual Friend Mode lines. Current settings: min gap \(Int(c.minGapMinutes))m, max \(c.maxPerDay)/day, auto backoff when ignored. Small talk doesn't require a reply, so occasional ignores are fine; Esc, mute, or many consecutive ignores signal a mismatch.
+            - chat: casual Friend Mode lines. Current baseline: min gap \(Int(c.minGapMinutes))m, max \(c.maxPerDay)/day; replies shorten the gap and raise the day's budget, Esc backs off, ignores change nothing. Small talk doesn't require a reply, so occasional ignores are fine; Esc, mute, or many consecutive ignores signal a mismatch.
             Only fix small-talk issues with chatMinGapMinutes / chatMaxPerDay or scope="chat" rules — don't change reminder settings because of small talk.
             """ : ""
             return """
@@ -137,7 +137,7 @@ enum Review {
 
         记录里有两类发言，设置互相独立，不要混在一起评价：
         - 提醒：有用才说（报错、跑偏、发送前检查）。由上面的打断设置控制。
-        - 闲聊：朋友模式下随口说的一句。当前设置：两次至少隔 \(Int(c.minGapMinutes)) 分钟，每天最多 \(c.maxPerDay) 次，被忽略会自动拉长间隔。闲聊不需要回应，偶尔没理不算打扰；按 Esc、说闭嘴、或者连续很多次没理才说明不合适。
+        - 闲聊：朋友模式下随口说的一句。当前起步值：两次至少隔 \(Int(c.minGapMinutes)) 分钟，每天最多 \(c.maxPerDay) 次；用户回话会自动缩短间隔、增加当天次数，按 Esc 会拉长间隔，没理不改变节奏。闲聊不需要回应，偶尔没理不算打扰；按 Esc、说闭嘴、或者连续很多次没理才说明不合适。
         闲聊的问题只能用 chatMinGapMinutes / chatMaxPerDay 或 scope="chat" 的规则来改，不要因为闲聊去改提醒的设置。
         """ : ""
         return """

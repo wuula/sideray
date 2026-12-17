@@ -126,12 +126,24 @@ import Testing
 
     @Test func scheduling() {
         var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
-        let evening = cal.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 18, minute: 40))!
-        let afternoon = cal.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 15))!
-        #expect(Debrief.isDue(now: evening, at: "18:30", lastDay: "2026-12-14", calendar: cal))
-        #expect(!Debrief.isDue(now: evening, at: "18:30", lastDay: "2026-12-15", calendar: cal))
-        #expect(!Debrief.isDue(now: afternoon, at: "18:30", lastDay: nil, calendar: cal))
-        #expect(!Debrief.isDue(now: evening, at: nil, lastDay: nil, calendar: cal))
+        func at(_ h: Int, _ m: Int = 0) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: h, minute: m))! }
+        // Not enough history: the configured time starts the window, two hours later it's due regardless.
+        let w = Debrief.window(fallback: "18:30", usage: .fallback)!
+        #expect(w.from == 18 * 60 + 30 && w.latest == 20 * 60 + 30)
+        #expect(!Debrief.isDue(now: at(18, 40), window: w, windingDown: false, lastDay: nil, calendar: cal))   // still working
+        #expect(Debrief.isDue(now: at(18, 40), window: w, windingDown: true, lastDay: "2026-12-14", calendar: cal))
+        #expect(!Debrief.isDue(now: at(18, 40), window: w, windingDown: true, lastDay: "2026-12-15", calendar: cal))
+        #expect(Debrief.isDue(now: at(20, 31), window: w, windingDown: false, lastDay: nil, calendar: cal))    // never winds down
+        #expect(!Debrief.isDue(now: at(15), window: w, windingDown: true, lastDay: nil, calendar: cal))
+        #expect(!Debrief.isDue(now: at(19), window: nil, windingDown: true, lastDay: nil, calendar: cal))       // off
+        #expect(Debrief.window(fallback: nil, usage: .fallback) == nil)
+        // Learned: work usually ends at 21:00 → from 20:30, at the latest 22:30.
+        var u = UsageProfile.fallback
+        u.workEnd = 21 * 60
+        let lw = Debrief.window(fallback: "18:30", usage: u)!
+        #expect(lw.from == 20 * 60 + 30 && lw.latest == 22 * 60 + 30)
+        u.workEnd = 23 * 60 + 30
+        #expect(Debrief.window(fallback: "18:30", usage: u)!.latest == 24 * 60 - 1)                     // capped at midnight
         #expect(Debrief.parse("25:00") == nil && Debrief.parse("7:05")! == (7, 5))
     }
 

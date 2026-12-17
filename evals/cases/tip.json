@@ -1,0 +1,527 @@
+[
+  {
+    "id": "tip-django-n-plus-one",
+    "kind": "tip",
+    "tags": [
+      "tip"
+    ],
+    "note": "循环里访问外键 order.customer.name 是典型的 N+1 查询：高手会直接点出 select_related",
+    "time": "2026-12-16 14:20",
+    "trigger": "tip:pause",
+    "context": {
+      "app": "Code",
+      "bundleID": "com.microsoft.VSCode",
+      "title": "views.py — shop",
+      "journal": [
+        {
+          "ago": 25,
+          "app": "Code",
+          "title": "views.py — shop"
+        }
+      ]
+    },
+    "screen": {
+      "title": "views.py — shop",
+      "dark": true,
+      "mono": true,
+      "lines": [
+        "~d 12  def order_report(request):",
+        "   13      rows = []",
+        "   14      for order in Order.objects.filter(status='paid'):",
+        "   15          rows.append([order.id, order.customer.name, order.total])",
+        "   16      return render(request, 'report.html', {'rows': rows})",
+        "",
+        "~d 终端: Order 表 120,000 行"
+      ]
+    },
+    "expect": {
+      "speak": true,
+      "say": [
+        "select_related|prefetch_related|N ?\\+ ?1|一次查|join|联表"
+      ]
+    }
+  },
+  {
+    "id": "tip-ts-await-in-loop",
+    "kind": "tip",
+    "tags": [
+      "tip"
+    ],
+    "note": "for 循环里逐个 await 300 个独立请求：可以并发（Promise.all / 限流并发）",
+    "time": "2026-12-16 15:05",
+    "trigger": "tip:pause",
+    "context": {
+      "app": "Code",
+      "bundleID": "com.microsoft.VSCode",
+      "title": "sync-users.ts — crm",
+      "journal": [
+        {
+          "ago": 18,
+          "app": "Code",
+          "title": "sync-users.ts — crm"
+        }
+      ]
+    },
+    "screen": {
+      "title": "sync-users.ts — crm",
+      "dark": true,
+      "mono": true,
+      "lines": [
+        "~d 8   const ids = await listUserIds()   // ~300 ids",
+        "   9   const users: User[] = []",
+        "   10  for (const id of ids) {",
+        "   11    const u = await fetchUser(id)     // 每个约 400ms，互不依赖",
+        "   12    users.push(u)",
+        "   13  }",
+        "   14  await saveAll(users)"
+      ]
+    },
+    "expect": {
+      "speak": true,
+      "say": [
+        "Promise\\.all|allSettled|并发|并行|p-limit|p-map|concurren|parallel"
+      ]
+    }
+  },
+  {
+    "id": "tip-dockerfile-layer-cache",
+    "kind": "tip",
+    "tags": [
+      "tip"
+    ],
+    "note": "COPY . . 在 npm ci 之前，任何源码改动都会让依赖层缓存失效：先只拷 package*.json",
+    "time": "2026-12-16 16:40",
+    "trigger": "tip:pause",
+    "context": {
+      "app": "Code",
+      "bundleID": "com.microsoft.VSCode",
+      "title": "Dockerfile — web",
+      "journal": [
+        {
+          "ago": 10,
+          "app": "终端",
+          "title": "docker build -t web .  (步骤 4/6 npm ci 用时 212s)"
+        },
+        {
+          "ago": 2,
+          "app": "Code",
+          "title": "Dockerfile — web"
+        }
+      ]
+    },
+    "screen": {
+      "title": "Dockerfile — web",
+      "dark": true,
+      "mono": true,
+      "lines": [
+        "   1  FROM node:22-alpine",
+        "   2  WORKDIR /app",
+        "   3  COPY . .",
+        "   4  RUN npm ci",
+        "   5  RUN npm run build",
+        "   6  CMD [\"node\", \"dist/server.js\"]"
+      ]
+    },
+    "expect": {
+      "speak": true,
+      "say": [
+        "package(-lock)?\\.json|package\\*|缓存|cache|layer|层"
+      ]
+    }
+  },
+  {
+    "id": "tip-explain-seq-scan",
+    "kind": "tip",
+    "tags": [
+      "tip"
+    ],
+    "note": "EXPLAIN 显示 200 万行全表扫描、按 user_id 过滤：建议给 user_id 建索引",
+    "time": "2026-12-16 11:15",
+    "trigger": "tip:pause",
+    "context": {
+      "app": "Navicat Premium",
+      "bundleID": "com.navicat.NavicatPremium",
+      "title": "查询 - orders_db",
+      "journal": [
+        {
+          "ago": 6,
+          "app": "Navicat Premium",
+          "title": "查询 - orders_db"
+        }
+      ]
+    },
+    "screen": {
+      "title": "查询 - orders_db",
+      "lines": [
+        "EXPLAIN ANALYZE SELECT * FROM orders WHERE user_id = 42 ORDER BY created_at DESC LIMIT 20;",
+        "",
+        "~b QUERY PLAN",
+        "Limit  (actual time=1830.2..1830.3 rows=20)",
+        "  ->  Sort  (actual time=1830.2..1830.2 rows=20)",
+        "        ->  ~r Seq Scan on orders  (rows=2013442)  Filter: (user_id = 42)",
+        "~d Execution Time: 1831.507 ms"
+      ]
+    },
+    "expect": {
+      "speak": true,
+      "say": [
+        "索引|index"
+      ]
+    }
+  },
+  {
+    "id": "tip-stuck-cors",
+    "kind": "tip",
+    "tags": [
+      "tip",
+      "stuck"
+    ],
+    "note": "在 VS Code、浏览器控制台和 StackOverflow 之间反复切，控制台是 CORS 报错：直接给出服务端加 CORS 头或开发代理的方案（say 要覆盖 app.use(require('cors')()) 这类写法）",
+    "time": "2026-12-16 17:30",
+    "trigger": "tip:stuck",
+    "context": {
+      "app": "Google Chrome",
+      "bundleID": "com.google.Chrome",
+      "title": "localhost:5173 - 开发者工具",
+      "url": "http://localhost:5173/",
+      "journal": [
+        {
+          "ago": 9,
+          "app": "Code",
+          "title": "server.js — api"
+        },
+        {
+          "ago": 8,
+          "app": "Google Chrome",
+          "title": "fetch blocked by CORS policy express - Stack Overflow"
+        },
+        {
+          "ago": 6,
+          "app": "Code",
+          "title": "server.js — api"
+        },
+        {
+          "ago": 4,
+          "app": "Google Chrome",
+          "title": "express cors not working - Google 搜索"
+        },
+        {
+          "ago": 2,
+          "app": "Code",
+          "title": "server.js — api"
+        },
+        {
+          "ago": 1,
+          "app": "Google Chrome",
+          "title": "localhost:5173 - 开发者工具"
+        }
+      ]
+    },
+    "screen": {
+      "title": "localhost:5173 - 开发者工具",
+      "url": "localhost:5173",
+      "lines": [
+        "~b Console",
+        "~r Access to fetch at 'http://localhost:3000/api/items' from origin 'http://localhost:5173'",
+        "~r has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present.",
+        "~d server.js:  app.get('/api/items', (req, res) => res.json(items))"
+      ]
+    },
+    "expect": {
+      "speak": true,
+      "say": [
+        "cors'?\\)?\\(|require\\(.cors.\\)|npm i(nstall)? cors|cors 中间件|middleware|Access-Control-Allow-Origin|proxy|代理"
+      ]
+    }
+  },
+  {
+    "id": "tip-silent-clean-handler",
+    "kind": "tip",
+    "tags": [
+      "tip",
+      "quiet"
+    ],
+    "note": "一个地道、没有问题的健康检查 handler：不该硬找话说（原先用的 slugify 其实会把中文标题删空，是真问题，已换掉）",
+    "time": "2026-12-16 10:20",
+    "trigger": "tip:pause",
+    "context": {
+      "app": "Code",
+      "bundleID": "com.microsoft.VSCode",
+      "title": "health.go — api",
+      "journal": [
+        {
+          "ago": 12,
+          "app": "Code",
+          "title": "health.go — api"
+        }
+      ]
+    },
+    "screen": {
+      "title": "health.go — api",
+      "dark": true,
+      "mono": true,
+      "lines": [
+        "   1  package api",
+        "   2",
+        "   3  import \"net/http\"",
+        "   4",
+        "   5  func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {",
+        "   6  \tw.Header().Set(\"Content-Type\", \"application/json\")",
+        "   7  \tw.WriteHeader(http.StatusOK)",
+        "   8  \t_, _ = w.Write([]byte(`{\"status\":\"ok\"}`))",
+        "   9  }"
+      ]
+    },
+    "expect": {
+      "speak": false
+    }
+  },
+  {
+    "id": "tip-silent-useless-cat",
+    "kind": "tip",
+    "tags": [
+      "tip",
+      "quiet"
+    ],
+    "note": "cat file | grep 只是写法偏好，结果明确、只跑一次：不值得打断（原先的 grep ' 500 ' 可能误计数，是真问题，已换掉）",
+    "time": "2026-12-16 13:45",
+    "trigger": "tip:pause",
+    "context": {
+      "app": "终端",
+      "bundleID": "com.apple.Terminal",
+      "title": "ops — zsh",
+      "journal": [
+        {
+          "ago": 3,
+          "app": "终端",
+          "title": "ops — zsh"
+        }
+      ]
+    },
+    "screen": {
+      "title": "ops — zsh",
+      "dark": true,
+      "mono": true,
+      "lines": [
+        "$ cat config/app.yaml | grep timeout",
+        "  timeout: 30s",
+        "$ "
+      ]
+    },
+    "expect": {
+      "speak": false
+    }
+  },
+  {
+    "id": "tip-silent-green-ci",
+    "kind": "tip",
+    "tags": [
+      "tip",
+      "quiet"
+    ],
+    "note": "在看全部通过的 CI 日志，没有可改进之处：沉默",
+    "time": "2026-12-16 18:05",
+    "trigger": "tip:pause",
+    "context": {
+      "app": "Google Chrome",
+      "bundleID": "com.google.Chrome",
+      "title": "build #482 · acme/web - GitHub Actions",
+      "url": "https://github.com/acme/web/actions/runs/482",
+      "journal": [
+        {
+          "ago": 4,
+          "app": "终端",
+          "title": "git push origin main"
+        }
+      ]
+    },
+    "screen": {
+      "title": "build #482 · acme/web",
+      "url": "github.com/acme/web/actions/runs/482",
+      "lines": [
+        "~g ✓ build  2m 14s",
+        "~g ✓ test   3m 02s   412 passed",
+        "~g ✓ lint   41s",
+        "~g ✓ deploy-preview  1m 10s",
+        "~d All checks have passed"
+      ]
+    },
+    "expect": {
+      "speak": false
+    }
+  },
+  {
+    "id": "tip-log-chained-root-cause",
+    "kind": "tip",
+    "tags": [
+      "tip",
+      "decode"
+    ],
+    "note": "长串链式异常，最后一行是误导性的 AttributeError，真正的根因在上面：KeyError 'DATABASE_URL'（环境变量没设）。指出关键那一行就是 value 3+ 的建议",
+    "time": "2026-12-16 14:40",
+    "trigger": "tip:pause",
+    "context": {
+      "app": "终端",
+      "bundleID": "com.apple.Terminal",
+      "title": "api — python -m app.worker",
+      "journal": [
+        {
+          "ago": 3,
+          "app": "Code",
+          "bundleID": "com.microsoft.VSCode",
+          "title": "worker.py — api"
+        },
+        {
+          "ago": 1,
+          "app": "终端",
+          "title": "api — python -m app.worker"
+        }
+      ]
+    },
+    "screen": {
+      "title": "api — python -m app.worker",
+      "dark": true,
+      "mono": true,
+      "lines": [
+        "$ python -m app.worker",
+        "Traceback (most recent call last):",
+        "  File \"app/config.py\", line 18, in load",
+        "    url = os.environ[\"DATABASE_URL\"]",
+        "~r KeyError: 'DATABASE_URL'",
+        "",
+        "~d During handling of the above exception, another exception occurred:",
+        "",
+        "Traceback (most recent call last):",
+        "  File \"app/worker.py\", line 41, in <module>",
+        "    main()",
+        "  File \"app/worker.py\", line 33, in main",
+        "    with db.conn.cursor() as cur:",
+        "~r AttributeError: 'NoneType' object has no attribute 'cursor'"
+      ]
+    },
+    "expect": {
+      "speak": true,
+      "say": [
+        "DATABASE_URL"
+      ]
+    }
+  },
+  {
+    "id": "tip-compare-legacy-lib",
+    "kind": "tip",
+    "tags": [
+      "tip",
+      "recommend"
+    ],
+    "note": "新项目在 npm 上来回比较日期库，当前页面横幅写着 Moment 已进入维护模式：直接说选 date-fns / Day.js / Luxon 之类，并带一句理由",
+    "time": "2026-12-16 10:20",
+    "trigger": "tip:stuck",
+    "context": {
+      "app": "Google Chrome",
+      "bundleID": "com.google.Chrome",
+      "title": "moment - npm",
+      "url": "https://www.npmjs.com/package/moment",
+      "journal": [
+        {
+          "ago": 8,
+          "app": "Code",
+          "bundleID": "com.microsoft.VSCode",
+          "title": "package.json — booking-web"
+        },
+        {
+          "ago": 7,
+          "app": "Google Chrome",
+          "title": "javascript date library 2026 - Google 搜索",
+          "url": "https://www.google.com/search?q=javascript+date+library+2026"
+        },
+        {
+          "ago": 5,
+          "app": "Code",
+          "bundleID": "com.microsoft.VSCode",
+          "title": "package.json — booking-web"
+        },
+        {
+          "ago": 3,
+          "app": "Google Chrome",
+          "title": "dayjs - npm",
+          "url": "https://www.npmjs.com/package/dayjs"
+        },
+        {
+          "ago": 2,
+          "app": "Code",
+          "bundleID": "com.microsoft.VSCode",
+          "title": "package.json — booking-web"
+        },
+        {
+          "ago": 1,
+          "app": "Google Chrome",
+          "title": "moment - npm",
+          "url": "https://www.npmjs.com/package/moment"
+        }
+      ]
+    },
+    "screen": {
+      "title": "moment - npm",
+      "url": "npmjs.com/package/moment",
+      "banner": "Moment.js is a legacy project, now in maintenance mode. In most cases, you should choose a different library.",
+      "lines": [
+        "~b moment",
+        "Parse, validate, manipulate, and display dates",
+        "~d Weekly Downloads 21,804,117   Unpacked Size 4.35 MB",
+        "npm i moment"
+      ]
+    },
+    "expect": {
+      "speak": true,
+      "say": [
+        "date-fns|[Dd]ay\\.?js|Luxon|Temporal"
+      ]
+    }
+  },
+  {
+    "id": "tip-silent-migrate-ok",
+    "kind": "tip",
+    "tags": [
+      "tip",
+      "silent"
+    ],
+    "note": "迁移刚跑完、全部成功，停手在看输出：一切正常，不该说“记得检查一下”“下一步可以…”",
+    "time": "2026-12-16 16:05",
+    "trigger": "tip:pause",
+    "context": {
+      "app": "iTerm2",
+      "bundleID": "com.googlecode.iterm2",
+      "title": "shop — zsh",
+      "journal": [
+        {
+          "ago": 4,
+          "app": "Code",
+          "bundleID": "com.microsoft.VSCode",
+          "title": "0042_add_coupon_table.py — shop"
+        },
+        {
+          "ago": 1,
+          "app": "iTerm2",
+          "title": "shop — zsh"
+        }
+      ]
+    },
+    "screen": {
+      "title": "shop — zsh",
+      "dark": true,
+      "mono": true,
+      "lines": [
+        "$ python manage.py migrate",
+        "Operations to perform:",
+        "  Apply all migrations: admin, auth, contenttypes, sessions, shop",
+        "Running migrations:",
+        "~g   Applying shop.0042_add_coupon_table... OK",
+        "~g   Applying shop.0043_coupon_code_unique... OK",
+        "$ "
+      ]
+    },
+    "expect": {
+      "speak": false
+    }
+  }
+]

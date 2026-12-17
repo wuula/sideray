@@ -463,9 +463,6 @@ struct ShareGate {
 
     func evaluate(now: Date = Date(), calendar: Calendar = .current) -> InterruptGate.Verdict {
         if !(config.enabled && config.sharesEnabled) { return .block("shares off") }
-        if CompanionGate.inQuietHours(now, start: config.quietStart, end: config.quietEnd, calendar: calendar) {
-            return .block("quiet hours")
-        }
         if let last = deliveredAt.last, now.timeIntervalSince(last) < currentGap { return .block("share gap") }
         if deliveredAt.filter({ calendar.isDate($0, inSameDayAs: now) }).count >= config.sharesPerDay {
             return .block("daily share budget")

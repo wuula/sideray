@@ -86,7 +86,8 @@ struct ChatView: View {
                             }
                             MessageRow(message: m, speak: actions.speak, cardOpened: actions.cardOpened)
                         }
-                        if let p = store.pending {
+                        if let full = store.pending {
+                            let p = ReplyParts(full, streaming: true).lead   // details appear once it's done
                             HerRow {
                                 Text(p.isEmpty ? L10n.s("正在输入…", "Typing…") : p)
                                     .foregroundStyle(p.isEmpty ? .secondary : .primary)
@@ -171,6 +172,12 @@ private struct MessageRow: View {
     let message: ChatMessage
     let speak: (String) -> Void
     let cardOpened: (String) -> Void
+    @StateObject private var expanded = Local(false)
+
+    /// Answers are a lead plus optional details (`ReplyParts`); other lines are shown as they are.
+    private var parts: ReplyParts {
+        message.source == .answer ? ReplyParts(message.text) : ReplyParts(lead: message.text)
+    }
 
     var body: some View {
         if message.from == .me {
@@ -183,13 +190,18 @@ private struct MessageRow: View {
                     .foregroundStyle(.white)
             }
         } else {
-            HerRow(time: message.ts, speakText: message.text, speak: speak) { content }
+            HerRow(time: message.ts, speakText: parts.lead, speak: speak) { content }
         }
     }
 
     @ViewBuilder private var content: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !message.text.isEmpty { Text(message.text).textSelection(.enabled) }
+            if !parts.lead.isEmpty { Text(parts.lead).textSelection(.enabled) }
+            if let details = parts.details {
+                if expanded.v { Text(details).textSelection(.enabled) }
+                Button(expanded.v ? L10n.s("收起", "Collapse") : L10n.s("详情 ›", "Details ›")) { expanded.v.toggle() }
+                    .buttonStyle(.link).font(.callout)
+            }
             switch message.kind {
             case .text:
                 EmptyView()

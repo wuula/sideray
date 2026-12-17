@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Combine
 import ServiceManagement
 
@@ -18,7 +19,8 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var saveError: String?
     @Published private(set) var launchAtLogin = false
     @Published private(set) var launchAtLoginNote: String?
-    @Published var todayGoal = ""
+    /// What the automatic thinking check found for the watcher model (`ThinkingAutoTuner`).
+    @Published var thinkingStatus: String? = ThinkingAutoTuner.lastStatus
     @Published private(set) var latency: [ModelRole: String] = [:]
     @Published private(set) var keyVersion = 0          // bump to refresh "key set" marks
     @Published var tab = 0
@@ -27,6 +29,14 @@ final class SettingsModel: ObservableObject {
     @Published var liveStatus: String?
     @Published var imageStatus: String?
     @Published var imagePreview: Data?
+    @Published var webStatus: String?
+    /// MCP connection state, pushed from the app's `MCPHub` whenever it changes.
+    @Published var mcpStatus: [String: String] = [:]
+    @Published var mcpTools: [String: [String]] = [:]
+    /// `"server/tool"` of MCP tools usable as the search source.
+    @Published var mcpSearchTools: [String] = []
+    var reconnectMCP: (String) -> Void = { _ in }
+    weak var mcp: MCPHub?
 
     let state: AppState
     private let store: ConfigStore
@@ -38,10 +48,14 @@ final class SettingsModel: ObservableObject {
     var latestFrame: () -> Data? = { nil }
     /// Long-term memory store (shared with the app; nil in contexts without one).
     var memory: MemoryStore?
-    /// Her face (for the preview) and how to reload the custom look after its files change.
+    /// Her face (for the preview) and how to reload the current look after its files change.
     var avatar: AvatarModel?
     var reloadAvatar: () -> Void = {}
     @Published var avatarStatus: String?
+    /// What the last week's timeline says about the user (for showing automatic choices, e.g. tips).
+    var usage: () -> UsageProfile = { .fallback }
+    /// Re-run the thinking check for the watcher model (also runs by itself when the model changes).
+    var retuneThinking: () -> Void = {}
 
     /// One-off actions that used to live in the menu bar.
     struct Actions {
@@ -63,7 +77,6 @@ final class SettingsModel: ObservableObject {
             self.saveTask?.cancel(); self.saveTask = nil      // that assignment scheduled a save; drop it
         }
         refreshLaunchAtLogin()
-        loadGoal()
     }
 
     // MARK: Save
@@ -96,37 +109,103 @@ final class SettingsModel: ObservableObject {
 
     // MARK: Avatar
 
-    /// Pick a picture → copied into ~/.sideray/avatar/ as idle.<ext> (other mood pictures there stay).
-    func chooseAvatarImage() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
-        panel.allowsMultipleSelection = false
-        panel.message = L10n.s("选一张图片作为她的形象（透明背景的 PNG 效果最好；普通照片会裁成圆形）",
-                               "Choose an image for her avatar (transparent PNG works best; regular photos are cropped into a circle)")
-        NSApp.activate()
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try AvatarSkin.install(url, into: Paths.avatarDir)
-        } catch {
-            avatarStatus = L10n.s("复制失败：\(error.localizedDescription)", "Copy failed: \(error.localizedDescription)"); return
-        }
-        useCustomAvatar(true)
+    /// Looks in ~/.sideray/avatars/ (the gallery), with small thumbnails. Refreshed when the window opens and
+    /// after every change made here or by dropping on her.
+    @Published private(set) var avatarNames: [String] = []
+    @Published private(set) var avatarThumbs: [String: NSImage] = [:]
+
+    func refreshAvatars() {
+        let names = AvatarLibrary.names()
+        avatarNames = names
+        avatarThumbs = Dictionary(uniqueKeysWithValues: names.compactMap { n in AvatarLibrary.thumbnail(n).map { (n, $0) } })
     }
 
-    func useCustomAvatar(_ on: Bool) {
-        if on && AvatarSkin.load(from: Paths.avatarDir) == nil {
-            avatarStatus = L10n.s("形象文件夹里没有能用的图片", "No usable images found in the avatar folder"); return
-        }
+    /// Wear look `name` ("" = built-in).
+    func selectAvatar(_ name: String) {
         avatarStatus = nil
-        config.ui.customAvatar = on
+        guard config.ui.avatar != name else { return }
+        config.ui.avatar = name
         saveNow()
+    }
+
+    /// "+" in the gallery: pictures or a folder → new look, worn right away.
+    func addAvatar() {
+        guard let urls = AvatarLibrary.pick() else { return }
+        addAvatar(urls)
+    }
+
+    func addAvatar(_ urls: [URL]) {
+        do {
+            let name = try AvatarLibrary.add(urls)
+            refreshAvatars()
+            selectAvatar(name)
+        } catch {
+            avatarStatus = error.localizedDescription
+        }
+    }
+
+    /// Move a look to the Trash; if she was wearing it she goes back to the built-in one.
+    func deleteAvatar(_ name: String) {
+        do { try AvatarLibrary.remove(name) } catch { avatarStatus = error.localizedDescription; return }
+        if config.ui.avatar == name { selectAvatar("") }
+        refreshAvatars()
+    }
+
+    func revealAvatar(_ name: String) {
+        NSWorkspace.shared.activateFileViewerSelecting([AvatarLibrary.dir(name)])
+    }
+
+    func openAvatarLibrary() {
+        try? FileManager.default.createDirectory(at: Paths.avatarsDir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(Paths.avatarsDir)
+    }
+
+    /// Re-read the library and the current look (after editing files in Finder).
+    func reloadAvatars() {
+        avatarStatus = nil
+        refreshAvatars()
         reloadAvatar()
     }
 
-    /// For per-mood pictures (idle / listening / thinking / speaking / sharing / sleeping).
-    func openAvatarFolder() {
-        try? FileManager.default.createDirectory(at: Paths.avatarDir, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(Paths.avatarDir)
+    /// Picture for one mood of the current look (click on a slot → open panel; drop on a slot → `url`).
+    func setMoodPicture(_ key: String, url: URL? = nil) {
+        let name = config.ui.avatar
+        guard !name.isEmpty else { return }
+        guard let file = url ?? AvatarLibrary.pickOne(message: L10n.s("选一张图片作为“\(Self.moodLabel(key))”时的样子（动图会循环播放）",
+                                                                     "Choose a picture for “\(Self.moodLabel(key))” (animated pictures loop)"))
+        else { return }
+        guard AvatarSkin.extensions.contains(file.pathExtension.lowercased()) else {
+            avatarStatus = AvatarLibrary.Failure.noPicture.localizedDescription; return
+        }
+        do {
+            try AvatarSkin.install(file, as: key, into: AvatarLibrary.dir(name))
+        } catch {
+            avatarStatus = L10n.s("复制失败：\(error.localizedDescription)", "Copy failed: \(error.localizedDescription)"); return
+        }
+        avatarStatus = nil
+        reloadAvatar()
+        if key == "idle" { refreshAvatars() }
+    }
+
+    /// Back to using idle for this mood.
+    func removeMoodPicture(_ key: String) {
+        let name = config.ui.avatar
+        guard !name.isEmpty, key != "idle" else { return }
+        AvatarSkin.remove(key, from: AvatarLibrary.dir(name))
+        reloadAvatar()
+    }
+
+    nonisolated static func moodLabel(_ key: String) -> String {
+        switch key {
+        case "idle": L10n.s("平时", "Idle")
+        case "listening": L10n.s("在听", "Listening")
+        case "thinking": L10n.s("在想", "Thinking")
+        case "speaking": L10n.s("在说", "Speaking")
+        case "sharing": L10n.s("分享", "Sharing")
+        case "sleeping": L10n.s("暂停", "Paused")
+        case "happy": L10n.s("被摸头", "Petted")
+        default: key
+        }
     }
 
     // MARK: Launch at login
@@ -147,23 +226,6 @@ final class SettingsModel: ObservableObject {
             launchAtLoginNote = L10n.s("设置失败：\(error.localizedDescription)", "Failed: \(error.localizedDescription)")
         }
         refreshLaunchAtLogin()
-    }
-
-    // MARK: Today's goal (memory/today.md)
-
-    func loadGoal() {
-        guard DailyGoalStore.writtenToday, let s = try? String(contentsOf: DailyGoalStore.url, encoding: .utf8) else {
-            todayGoal = ""; return
-        }
-        // Stored as "# yyyy-mm-dd\n- goal" — show just the goal lines.
-        todayGoal = s.split(separator: "\n").filter { !$0.hasPrefix("# ") }
-            .map { $0.hasPrefix("- ") ? String($0.dropFirst(2)) : String($0) }
-            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    func saveGoal() {
-        let t = todayGoal.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.isEmpty { try? FileManager.default.removeItem(at: DailyGoalStore.url) } else { DailyGoalStore.write(t) }
     }
 
     // MARK: Prompt files (memory/*.md)
@@ -209,7 +271,6 @@ final class SettingsModel: ObservableObject {
         if config.roles.chat.provider == provider { u.append(L10n.s("对话", "Chat")) }
         if config.roles.realtime?.provider == provider { u.append(L10n.s("实时语音", "Realtime Voice")) }
         if config.roles.live?.provider == provider { u.append(L10n.s("实时画面", "Live Vision")) }
-        if config.roles.verifier?.provider == provider { u.append(L10n.s("复核", "Verifier")) }
         if (config.roles.watcher.fallbacks ?? []).contains(where: { $0.provider == provider }) { u.append(L10n.s("后台判断的备用", "Watcher Fallback")) }
         if (config.roles.chat.fallbacks ?? []).contains(where: { $0.provider == provider }) { u.append(L10n.s("对话的备用", "Chat Fallback")) }
         if config.voice.cloudTTS?.provider == provider { u.append(L10n.s("云端语音", "Cloud Voice")) }
@@ -240,6 +301,7 @@ final class SettingsModel: ObservableObject {
     /// One tiny request through the real role chain (fallbacks included): first token + total time.
     func testLatency(_ role: ModelRole) {
         saveNow()
+        if role == .watcher { retuneThinking() }
         latency[role] = L10n.s("测试中…", "Testing…")
         let cfg = config
         Task { [weak self] in
@@ -332,7 +394,21 @@ extension SettingsModel {
 
     var mainURL: String {
         get { config.providers[mainProvider]?.baseURL ?? "" }
-        set { editMain { $0.baseURL = newValue.isEmpty ? nil : newValue } }
+        set {
+            editMain {
+                $0.baseURL = newValue.isEmpty ? nil : newValue
+                // Still adjustable under "More options"; an explicit OpenAI Responses choice survives URL edits.
+                if let t = Self.guessType(newValue), !(t == .openaiChat && $0.type == .openaiResponses) { $0.type = t }
+            }
+        }
+    }
+
+    /// API format from the address, for the well-known hosts; nil = leave it (most relays speak OpenAI Chat).
+    static func guessType(_ url: String) -> ProviderType? {
+        guard let host = URL(string: url.trimmingCharacters(in: .whitespaces))?.host?.lowercased() else { return nil }
+        if host.hasSuffix("anthropic.com") { return .anthropic }
+        if host.hasSuffix("generativelanguage.googleapis.com") { return .gemini }
+        return .openaiChat
     }
 
     var mainModel: String {
@@ -354,18 +430,21 @@ extension SettingsModel {
         }
     }
 
+    /// Whether the watcher is sent a no-thinking field (normally set by the automatic check, `ThinkingProbe`).
     var watcherThinkingOff: Bool {
-        get {
-            let e = config.roles.watcher.extraBody ?? [:]
-            return e["reasoning_effort"] == .string("none") || e["thinking"] == .object(["type": .string("disabled")])
-        }
-        set { applyExtras(chat: extraParams, thinkingOff: newValue) }
+        get { !watcherNoThinking.isEmpty }
+        set { applyExtras(chat: extraParams, noThinking: newValue ? Self.noThinking : [:]) }
     }
 
-    /// Extra request fields for both roles (the no-thinking fields are managed by the switch).
+    /// The no-thinking fields the watcher currently carries (whichever the check found to work).
+    var watcherNoThinking: [String: JSONValue] {
+        (config.roles.watcher.extraBody ?? [:]).filter { Self.noThinking[$0.key] == $0.value }
+    }
+
+    /// Extra request fields for both roles (the no-thinking fields are managed by the automatic check).
     var extraParams: [String: JSONValue]? {
         get { config.roles.chat.extraBody }
-        set { applyExtras(chat: newValue, thinkingOff: watcherThinkingOff) }
+        set { applyExtras(chat: newValue, noThinking: watcherNoThinking) }
     }
 
     var backupURL: String {
@@ -385,14 +464,14 @@ extension SettingsModel {
         config.roles.watcher.provider = mainProvider
     }
 
-    private func applyExtras(chat: [String: JSONValue]?, thinkingOff: Bool) {
+    private func applyExtras(chat: [String: JSONValue]?, noThinking: [String: JSONValue]) {
         var cfg = config
         cfg.roles.chat.extraBody = (chat?.isEmpty ?? true) ? nil : chat
         var w = chat ?? [:]
-        if thinkingOff { w.merge(Self.noThinking) { _, new in new } }
+        w.merge(noThinking) { _, new in new }
         cfg.roles.watcher.extraBody = w.isEmpty ? nil : w
         if var f = cfg.roles.watcher.fallbacks, !f.isEmpty {
-            f[0].extraBody = thinkingOff ? Self.noThinking : nil
+            f[0].extraBody = noThinking.isEmpty ? nil : Self.noThinking
             cfg.roles.watcher.fallbacks = f
         }
         config = cfg
@@ -493,26 +572,15 @@ extension SettingsModel {
         }
     }
 
-    // MARK: Proactive frequency preset
+    // MARK: Technical tips (automatic unless chosen)
 
-    enum Frequency: String, CaseIterable { case active, balanced, quiet }
-
-    var frequency: Frequency {
-        get {
-            switch config.interrupt.minUrgency {
-            case .low: .active
-            case .medium: .balanced
-            case .high: .quiet
-            }
-        }
-        set {
-            switch newValue {
-            case .active: config.interrupt.minUrgency = .low; config.interrupt.cooldownSeconds = 60; config.interrupt.maxPerHour = 12
-            case .balanced: config.interrupt.minUrgency = .medium; config.interrupt.cooldownSeconds = 180; config.interrupt.maxPerHour = 6
-            case .quiet: config.interrupt.minUrgency = .high; config.interrupt.cooldownSeconds = 600; config.interrupt.maxPerHour = 3
-            }
-        }
+    /// Shown state: the user's choice, else the automatic one (on for people who write code).
+    var tipsOn: Bool {
+        get { Watcher.tipsEnabled(config.watcher, usage: usage()) }
+        set { config.watcher.tips = newValue }
     }
+
+    var tipsAutomatic: Bool { config.watcher.tips == nil }
 }
 
 // MARK: - 实时（可选，默认关闭）
@@ -624,6 +692,135 @@ extension SettingsModel {
                 self?.imageStatus = L10n.s("失败：\(error)", "Failed: \(error)")
             }
         }
+    }
+
+    // Web access: free Exa search, or a web-capable model (`roles.search`)
+
+    static let searchName = "search"
+
+    /// true = searches go to the web-capable model; false = free Exa (the model, if filled in, is the backup).
+    var searchModelOn: Bool {
+        get { config.roles.search?.isOn ?? false }
+        set {
+            if newValue {
+                if config.roles.search == nil {
+                    if config.providers[Self.searchName] == nil {
+                        config.providers[Self.searchName] = ProviderConfig(type: .openaiChat, baseURL: "https://api.openai.com/v1")
+                    }
+                    config.roles.search = RoleConfig(provider: Self.searchName, model: "gpt-5.5", effort: "low")
+                }
+                config.roles.search?.enabled = true
+            } else if config.roles.search != nil {
+                config.roles.search?.enabled = false
+            }
+        }
+    }
+
+    enum SearchSource: String { case free, model, mcp }
+
+    /// Which search sits behind `web_search`.
+    var searchSource: SearchSource {
+        get { config.web.searchTool != nil ? .mcp : (searchModelOn ? .model : .free) }
+        set {
+            switch newValue {
+            case .free: config.web.searchTool = nil; searchModelOn = false
+            case .model: config.web.searchTool = nil; searchModelOn = true
+            case .mcp:
+                searchModelOn = false
+                if config.web.searchTool == nil { config.web.searchTool = mcpSearchTools.first ?? "" }
+            }
+        }
+    }
+
+    /// "" = the built-in chain (free Exa, then the backup model); else an MCP search tool (`"server/tool"`).
+    var mcpSearchChoice: String {
+        get { config.web.searchTool ?? "" }
+        set { config.web.searchTool = newValue.isEmpty ? nil : newValue }
+    }
+
+    /// The MCP search tool (`"server/tool"`), when that's the source.
+    var searchTool: String {
+        get { config.web.searchTool ?? "" }
+        set { config.web.searchTool = newValue }
+    }
+
+    var searchProvider: String { config.roles.search?.provider ?? Self.searchName }
+
+    /// The model can be filled in without being switched on (it's then the backup for a throttled free search).
+    private func ensureSearchRole() {
+        if config.providers[searchProvider] == nil {
+            config.providers[searchProvider] = ProviderConfig(type: .openaiChat, baseURL: nil)
+        }
+        if config.roles.search == nil { config.roles.search = RoleConfig(provider: searchProvider, model: "", effort: "low", enabled: false) }
+    }
+
+    var searchURL: String {
+        get { config.providers[searchProvider]?.baseURL ?? "" }
+        set { ensureSearchRole(); config.providers[searchProvider]?.baseURL = newValue.isEmpty ? nil : newValue }
+    }
+
+    var searchModel: String {
+        get { config.roles.search?.model ?? "" }
+        set { ensureSearchRole(); config.roles.search?.model = newValue }
+    }
+
+    func testWeb() {
+        saveNow()
+        let cfg = config
+        let slow: Bool = if case .model = WebSearch.source(cfg) { true } else { false }
+        webStatus = slow ? L10n.s("联网模型搜索中…（可能要十几秒）", "Searching via the model… (may take 10+ s)")
+                         : L10n.s("搜索中…", "Searching…")
+        let hub = mcp
+        Task { [weak self] in
+            let t0 = Date()
+            do {
+                let q = L10n.s("今天的科技新闻", "today's tech news")
+                let text = try await WebSearch.search(q, config: cfg, count: 3, mcp: hub)
+                let secs = String(format: "%.1f", Date().timeIntervalSince(t0))
+                let first = text.components(separatedBy: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
+                self?.webStatus = L10n.s("成功，用时 \(secs) 秒：", "OK in \(secs)s: ") + String(first.prefix(80))
+            } catch {
+                self?.webStatus = L10n.s("失败：\(error)", "Failed: \(error)")
+            }
+        }
+    }
+
+    // MCP servers
+
+    func addMCP(_ text: String, name: String) -> String? {
+        do {
+            let servers = try MCPImport.parse(text, name: name.isEmpty ? nil : name)
+            for (n, c) in servers {
+                var c = c
+                if c.trust == nil { c.trust = .ask }   // new servers ask first; loosen per server once trusted
+                config.mcpServers[n] = c
+            }
+            saveNow()
+            return nil
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    func addPreset(_ p: MCPPreset) {
+        config.mcpServers[p.name] = p.config
+        saveNow()
+    }
+
+    func removeMCP(_ name: String) {
+        config.mcpServers[name] = nil
+        if let st = config.web.searchTool, WebSearch.splitTool(st)?.0 == name { config.web.searchTool = nil }
+        saveNow()
+    }
+
+    func mcpEnabled(_ name: String) -> Binding<Bool> {
+        Binding(get: { self.config.mcpServers[name]?.disabled != true },
+                set: { self.config.mcpServers[name]?.disabled = $0 ? nil : true })
+    }
+
+    func mcpTrust(_ name: String) -> Binding<MCPServerConfig.Trust> {
+        Binding(get: { self.config.mcpServers[name]?.trust ?? .auto },
+                set: { self.config.mcpServers[name]?.trust = $0 })
     }
 
     // Live screen stream (Gemini Live) for the proactive watcher

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsPage: Int, CaseIterable, Identifiable {
-    case general, proactive, prompts, memory, models, live, voice, privacy
+    case general, proactive, prompts, memory, models, tools, live, voice, privacy
     var id: Int { rawValue }
 
     var title: String {
@@ -11,6 +11,7 @@ enum SettingsPage: Int, CaseIterable, Identifiable {
         case .prompts: L10n.s("提示词", "Prompts")
         case .memory: L10n.s("记忆", "Memory")
         case .models: L10n.s("模型", "Models")
+        case .tools: L10n.s("联网与扩展", "Web & MCP")
         case .live: L10n.s("实时", "Live")
         case .voice: L10n.s("声音", "Voice")
         case .privacy: L10n.s("隐私与操作", "Privacy & Actions")
@@ -24,6 +25,7 @@ enum SettingsPage: Int, CaseIterable, Identifiable {
         case .prompts: "text.quote"
         case .memory: "brain.head.profile"
         case .models: "cpu"
+        case .tools: "globe"
         case .live: "bolt"
         case .voice: "speaker.wave.2"
         case .privacy: "hand.raised"
@@ -37,6 +39,7 @@ enum SettingsPage: Int, CaseIterable, Identifiable {
         case .prompts: L10n.s("告诉它你是谁、你希望它怎么说话", "Tell her who you are and how you'd like her to talk")
         case .memory: L10n.s("它记得的关于你的事，随时可以看、可以删", "What she remembers about you — inspect or delete anytime")
         case .models: L10n.s("接哪个模型服务", "Which AI providers and models to use")
+        case .tools: L10n.s("让她能上网查资料，接上更多工具（MCP）", "Let her look things up online and use more tools (MCP)")
         case .live: L10n.s("更快的实时语音和实时画面（可选，默认关闭）", "Faster realtime voice and live vision (optional, off by default)")
         case .voice: L10n.s("它用什么声音和你说话", "How she speaks and listens")
         case .privacy: L10n.s("哪些东西不看，哪些 App 只看不动", "What stays private and which apps are read-only")
@@ -50,6 +53,7 @@ enum SettingsPage: Int, CaseIterable, Identifiable {
         case .prompts: .teal
         case .memory: .green
         case .models: .purple
+        case .tools: .indigo
         case .live: .yellow
         case .voice: .pink
         case .privacy: .blue
@@ -73,6 +77,7 @@ struct SettingsView: View {
                 case .prompts: PromptsTab(model: model)
                 case .memory: MemoryTab(model: model)
                 case .models: ModelsTab(model: model)
+                case .tools: ToolsTab(model: model)
                 case .live: LiveTab(model: model)
                 case .voice: VoiceTab(model: model)
                 case .privacy: PrivacyTab(model: model)
@@ -199,145 +204,259 @@ private struct GeneralTab: View {
     }
 }
 
-/// 形象：桌面上显示与否、用内置的还是自己的图。
+/// 形象：桌面上显示与否；形象库（内置 + ~/.sideray/avatars/ 下的每一套）点一下切换；当前这套每个状态一格，点或拖图进去设置。
 private struct AvatarSection: View {
     @ObservedObject var model: SettingsModel
+    @StateObject private var dropping = Local(false)
 
     var body: some View {
         RaySection(L10n.s("形象", "Avatar")) {
             ToggleRow(title: L10n.s("在桌面上显示她", "Show her on desktop"),
-                      subtitle: L10n.s("屏幕边上的小形象：平时静止不动，说话时才动；点一下打开聊天，可以拖到任何位置",
-                                       "Small figure at the screen edge: still when idle, animates while active. Click to chat, drag anywhere."),
+                      subtitle: L10n.s("屏幕边上的小形象：点一下打开聊天，可以拖到任何位置，右键换形象",
+                                       "Small figure at the screen edge: click to chat, drag anywhere, right-click to change her look."),
                       isOn: $model.config.ui.showAvatar)
-            HStack(spacing: 12) {
-                if let avatar = model.avatar { AvatarPreview(avatar: avatar) }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(model.config.ui.customAvatar ? L10n.s("你的图片", "Custom image") : L10n.s("内置形象", "Built-in"))
-                        HelpButton(title: SettingsHelp.avatar.title, text: SettingsHelp.avatar.text)
-                    }
-                    if let s = model.avatarStatus { Text(s).font(.caption).foregroundStyle(.red) }
+            HelpToggleRow(title: L10n.s("平时偶尔动一下", "Move a little when idle"),
+                          subtitle: model.config.ui.avatarIdleMotion
+                              ? L10n.s("动态：内置形象每隔几秒眨眨眼；自己的形象有 idle 动图就播一遍，静态图不动", "Lively: the built-in one blinks every few seconds; your own look plays its idle animation (still pictures stay still)")
+                              : L10n.s("静态：平时完全不动，只在说话或你碰她时才动", "Still: doesn't move until she talks or you touch her"),
+                          help: SettingsHelp.avatarIdleMotion,
+                          isOn: $model.config.ui.avatarIdleMotion)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(L10n.s("换形象", "Looks"))
+                    HelpButton(title: SettingsHelp.avatar.title, text: SettingsHelp.avatar.text)
+                    Spacer()
+                    Menu {
+                        Button(L10n.s("打开形象库文件夹", "Open Avatar Library Folder")) { model.openAvatarLibrary() }
+                        Button(L10n.s("重新载入", "Reload")) { model.reloadAvatars() }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton).fixedSize()
                 }
-                Spacer()
-                Button(L10n.s("选择图片…", "Choose Image…")) { model.chooseAvatarImage() }
-                Menu {
-                    Button(L10n.s("打开形象文件夹", "Open Avatar Folder")) { model.openAvatarFolder() }
-                    if model.config.ui.customAvatar {
-                        Button(L10n.s("重新载入", "Reload")) { model.useCustomAvatar(true) }
-                        Button(L10n.s("恢复内置形象", "Reset to Built-in Orb")) { model.useCustomAvatar(false) }
-                    } else {
-                        Button(L10n.s("使用文件夹里的图片", "Use Images in Folder")) { model.useCustomAvatar(true) }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        AvatarTile(label: L10n.s("内置", "Built-in"), selected: model.config.ui.avatar.isEmpty) {
+                            RayAvatar.face(mood: .idle, t: 0, size: 30)
+                        }
+                        .onTapGesture { model.selectAvatar("") }
+                        ForEach(model.avatarNames, id: \.self) { name in
+                            AvatarTile(label: name, selected: model.config.ui.avatar == name) {
+                                if let img = model.avatarThumbs[name] {
+                                    Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                                } else {
+                                    Image(systemName: "photo").foregroundStyle(.secondary)
+                                }
+                            }
+                            .onTapGesture { model.selectAvatar(name) }
+                            .contextMenu {
+                                Button(L10n.s("在访达中显示", "Show in Finder")) { model.revealAvatar(name) }
+                                Divider()
+                                Button(L10n.s("移到废纸篓", "Move to Trash"), role: .destructive) { model.deleteAvatar(name) }
+                            }
+                        }
+                        AvatarTile(label: L10n.s("添加…", "Add…"), selected: false, dashed: true) {
+                            Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(.secondary)
+                        }
+                        .onTapGesture { model.addAvatar() }
                     }
-                } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).fixedSize()
+                    .padding(.vertical, 2)
+                }
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: dropping.v ? 2 : 0))
+                .dropDestination(for: URL.self) { urls, _ in
+                    let usable = urls.filter(AvatarLibrary.isUsable)
+                    guard !usable.isEmpty else { return false }
+                    model.addAvatar(usable)
+                    return true
+                } isTargeted: { dropping.v = $0 }
+                Text(L10n.s("点一下切换；把图片或文件夹拖到这里（或拖到桌面上的她身上）就多一套形象",
+                            "Click to switch. Drop pictures or a folder here (or onto her on the desktop) to add a look."))
+                    .font(.caption).foregroundStyle(.secondary)
+                if let s = model.avatarStatus { Text(s).font(.caption).foregroundStyle(.red) }
+            }
+            if !model.config.ui.avatar.isEmpty, let avatar = model.avatar {
+                MoodSlots(model: model, avatar: avatar)
             }
         }
+        .onAppear { model.refreshAvatars() }
     }
 }
 
-private struct AvatarPreview: View {
-    @ObservedObject var avatar: AvatarModel
+/// One look in the gallery: picture + name, accent ring when she's wearing it.
+private struct AvatarTile<Content: View>: View {
+    let label: String
+    let selected: Bool
+    var dashed = false
+    @ViewBuilder let content: () -> Content
+
     var body: some View {
-        RayAvatar.face(mood: .idle, t: 0, size: 40, skin: avatar.skin).frame(width: 52, height: 52)
+        VStack(spacing: 4) {
+            content()
+                .frame(width: 44, height: 44)
+                .frame(width: 56, height: 56)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.04)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(selected ? Color.accentColor : Ray.hairline,
+                                      style: StrokeStyle(lineWidth: selected ? 2 : 1, dash: dashed ? [4, 3] : []))
+                )
+            Text(label).font(.caption).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(selected ? .primary : .secondary)
+                .frame(width: 64)
+        }
+        .contentShape(Rectangle())
+        .help(label)
+    }
+}
+
+/// The current look, one slot per mood: click (or drop a picture) to set it; empty slots fall back to idle.
+private struct MoodSlots: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var avatar: AvatarModel
+    @StateObject private var selected = Local("idle")
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.s("不同状态的样子（可选，空着就用“平时”那张）。点格子预览，把图拖到格子上直接替换；GIF / APNG 动图会动",
+                        "Per-mood pictures (optional; empty ones use Idle). Click to preview, drop a picture on a slot to replace it; GIF / APNG animate"))
+                .font(.caption).foregroundStyle(.secondary)
+            if let skin = avatar.skin {
+                HStack(alignment: .top, spacing: 14) {
+                    MoodPreview(skin: skin, key: selected.v)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(SettingsModel.moodLabel(selected.v)).font(.system(size: 13, weight: .medium))
+                        Text(Self.describe(skin, selected.v)).font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button(L10n.s("更换…", "Replace…")) { model.setMoodPicture(selected.v) }
+                            if skin.has(selected.v) && selected.v != "idle" {
+                                Button(L10n.s("移除", "Remove")) { model.removeMoodPicture(selected.v) }
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(AvatarSkin.moodKeys, id: \.self) { key in
+                    MoodSlot(key: key, image: avatar.skin?.stills[key],
+                             animated: avatar.skin?.animations[key] != nil,
+                             selected: selected.v == key, model: model) { selected.v = key }
+                }
+            }
+        }
+    }
+
+    static func describe(_ skin: AvatarSkin, _ key: String) -> String {
+        guard skin.has(key) else {
+            return L10n.s("没有单独的图，用“平时”那张加上通用动效", "No picture of its own: uses Idle with a generic motion")
+        }
+        if let a = skin.animations[key] {
+            return L10n.s("动图，\(String(format: "%.1f", a.duration)) 秒一轮", "Animated, \(String(format: "%.1f", a.duration)) s per loop")
+        }
+        return key == "idle"
+            ? L10n.s("静态图：平时不动。想让她平时也动，换成 GIF / APNG 动图，每隔几秒播一遍",
+                     "Still picture: she stays still. Use a GIF / APNG to make her move now and then")
+            : L10n.s("静态图（这个状态下会加一点轻微动效）", "Still picture (a gentle motion is added in this mood)")
+    }
+}
+
+/// The chosen mood, bigger, playing if it's animated (only while the settings window shows it).
+private struct MoodPreview: View {
+    let skin: AvatarSkin
+    let key: String
+
+    var body: some View {
+        let animated = skin.animations[key] != nil
+        TimelineView(.animation(minimumInterval: 1 / 24, paused: !animated)) { ctx in
+            let img = skin.frame(key, t: ctx.date.timeIntervalSinceReferenceDate, play: true) ?? skin.idle
+            Group {
+                if skin.clipCircle {
+                    Image(nsImage: img).resizable().scaledToFill().frame(width: 64, height: 64).clipShape(Circle())
+                } else {
+                    Image(nsImage: img).resizable().interpolation(.high).scaledToFit().frame(width: 64, height: 64)
+                }
+            }
+        }
+        .frame(width: 76, height: 76)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.04)))
+    }
+}
+
+private struct MoodSlot: View {
+    let key: String
+    let image: NSImage?
+    let animated: Bool
+    let selected: Bool
+    @ObservedObject var model: SettingsModel
+    let onSelect: () -> Void
+    @StateObject private var targeted = Local(false)
+
+    var body: some View {
+        VStack(spacing: 3) {
+            ZStack(alignment: .bottomTrailing) {
+                ZStack {
+                    if let image {
+                        Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).padding(3)
+                    } else {
+                        Image(systemName: "plus").font(.system(size: 12)).foregroundStyle(.tertiary)
+                    }
+                }
+                .frame(width: 40, height: 40)
+                if animated {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white, Color.accentColor)
+                        .offset(x: 3, y: 3)
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.04)))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(targeted.v || selected ? Color.accentColor : Ray.hairline,
+                                  style: StrokeStyle(lineWidth: targeted.v || selected ? 2 : 1, dash: image == nil ? [3, 3] : []))
+            )
+            Text(SettingsModel.moodLabel(key)).font(.system(size: 10))
+                .foregroundStyle(selected ? .primary : .secondary).lineLimit(1)
+        }
+        .frame(width: 46)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onSelect()
+            if image == nil { model.setMoodPicture(key) }      // empty slot: nothing to preview, pick one
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let u = urls.first else { return false }
+            onSelect()
+            model.setMoodPicture(key, url: u)
+            return true
+        } isTargeted: { targeted.v = $0 }
+        .contextMenu {
+            Button(L10n.s("更换…", "Replace…")) { model.setMoodPicture(key) }
+            if image != nil && key != "idle" {
+                Button(L10n.s("移除（用“平时”那张）", "Remove (use Idle)")) { model.removeMoodPicture(key) }
+            }
+        }
+        .help(animated ? L10n.s("\(SettingsModel.moodLabel(key))：动图", "\(SettingsModel.moodLabel(key)): animated")
+                       : SettingsModel.moodLabel(key))
     }
 }
 
 // MARK: - 主动开口
+//
+// No frequency, quiet-hours or schedule settings: the pace follows the user's reactions (InterruptGate / CompanionGate /
+// TipGate), late night comes from their own rhythm (UsageProfile), and the debrief waits until they wind down.
 
 private struct ProactiveTab: View {
     @ObservedObject var model: SettingsModel
-    @StateObject private var goalSaved = Local(false)
-
-    private var note: String {
-        switch model.frequency {
-        case .active: L10n.s("可说可不说的也会说，最多每分钟一次", "Includes minor tips, up to once per minute")
-        case .balanced: L10n.s("值得现在说的才说，最多每 3 分钟一次", "Speaks up when worth it, at most every 3 minutes")
-        case .quiet: L10n.s("只说不说就会出问题的事", "Only urgent issues that would cause immediate trouble")
-        }
-    }
-
-    private enum CompanionPace { case few, normal, more, custom }
-
-    private var companionPace: Binding<CompanionPace> {
-        Binding(
-            get: {
-                let c = model.config.watcher.companion
-                switch (c.minGapMinutes, c.maxPerDay) {
-                case (60, 3): return .few
-                case (30, 6): return .normal
-                case (20, 10): return .more
-                default: return .custom
-                }
-            },
-            set: { pace in
-                switch pace {
-                case .few: model.config.watcher.companion.minGapMinutes = 60; model.config.watcher.companion.maxPerDay = 3
-                case .normal: model.config.watcher.companion.minGapMinutes = 30; model.config.watcher.companion.maxPerDay = 6
-                case .more: model.config.watcher.companion.minGapMinutes = 20; model.config.watcher.companion.maxPerDay = 10
-                case .custom: break
-                }
-            })
-    }
-
-    private var companionNote: String {
-        let c = model.config.watcher.companion
-        var s = L10n.s("至少隔 \(Int(c.minGapMinutes)) 分钟，每天最多 \(c.maxPerDay) 次；你不理它就自动隔得更久",
-                       "At least \(Int(c.minGapMinutes)) min apart, max \(c.maxPerDay)/day; backs off if ignored")
-        if let a = c.quietStart, let b = c.quietEnd {
-            s += L10n.s("；\(a)–\(b) 不闲聊", "; quiet \(a)–\(b)")
-        }
-        return s
-    }
+    @StateObject private var more = Local(false)
 
     var body: some View {
         RayPage(page: .proactive) {
             RaySection {
-                VStack(alignment: .leading, spacing: 6) {
-                    LabeledContent(L10n.s("开口频率", "Frequency")) {
-                        Picker("", selection: $model.frequency) {
-                            Text(L10n.s("积极", "Active")).tag(SettingsModel.Frequency.active)
-                            Text(L10n.s("适中", "Balanced")).tag(SettingsModel.Frequency.balanced)
-                            Text(L10n.s("安静", "Quiet")).tag(SettingsModel.Frequency.quiet)
-                        }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
-                    }
-                    Text(note).font(.caption).foregroundStyle(.secondary)
-                }
-                ToggleRow(title: L10n.s("出现报错时提醒", "Alert on errors"),
-                          subtitle: L10n.s("终端或 IDE 里冒出新的错误", "New errors appearing in your terminal or IDE"),
-                          isOn: $model.config.watcher.errorRadar)
-                ToggleRow(title: L10n.s("发送前检查", "Pre-send check"),
-                          subtitle: L10n.s("消息、邮件、提交信息打完停顿时看一遍", "Checks messages, emails, and commits when you pause"),
-                          isOn: $model.config.watcher.preSendCheck)
-                ToggleRow(title: L10n.s("全屏或打字时保持安静", "Stay quiet in fullscreen or while typing"),
-                          subtitle: L10n.s("紧急的除外", "Except urgent alerts"),
-                          isOn: Binding(
-                    get: { model.config.interrupt.quietWhenFullscreen && model.config.interrupt.quietWhenTyping },
-                    set: { model.config.interrupt.quietWhenFullscreen = $0; model.config.interrupt.quietWhenTyping = $0 }))
-                ToggleRow(title: L10n.s("每天自动小结", "Automatic daily debrief"),
-                          subtitle: L10n.s("\(model.config.watcher.debriefTime ?? "18:30") 之后生成",
-                                           "Generated after \(model.config.watcher.debriefTime ?? "18:30")"),
-                          isOn: Binding(
-                    get: { model.config.watcher.debriefTime != nil },
-                    set: { model.config.watcher.debriefTime = $0 ? "18:30" : nil }))
-            }
-            RaySection {
                 HelpToggleRow(title: L10n.s("朋友模式", "Friend mode"),
-                              subtitle: L10n.s("不只是提醒：在合适的空档随口和你聊一句",
-                                               "More than reminders: occasional casual remarks at natural pauses"),
+                              subtitle: L10n.s("不只是提醒：在合适的空档随口和你聊点什么，工作以外的也行。你接话她就聊得勤些，按 Esc 就隔得久些",
+                                               "More than reminders: casual chat at natural pauses, not just about work. Reply and she chats more; Esc and she backs off"),
                               help: .companion, isOn: $model.config.watcher.companion.enabled)
                 if model.config.watcher.companion.enabled {
-                    VStack(alignment: .leading, spacing: 6) {
-                        LabeledContent(L10n.s("闲聊频率", "Small-talk pace")) {
-                            Picker("", selection: companionPace) {
-                                Text(L10n.s("少", "Less")).tag(CompanionPace.few)
-                                Text(L10n.s("适中", "Normal")).tag(CompanionPace.normal)
-                                Text(L10n.s("多", "More")).tag(CompanionPace.more)
-                            }
-                            .pickerStyle(.segmented).labelsHidden().fixedSize()
-                        }
-                        Text(companionNote).font(.caption).foregroundStyle(.secondary)
-                    }
                     HelpToggleRow(title: L10n.s("分享有意思的东西", "Share interesting finds"),
                                   subtitle: model.config.memory.enabled
                                       ? L10n.s("偶尔把和你兴趣有关的文章、视频放进菜单栏，不弹出打扰",
@@ -347,32 +466,53 @@ private struct ProactiveTab: View {
                                   help: .shares, isOn: $model.config.watcher.companion.sharesEnabled)
                     HelpToggleRow(title: L10n.s("闲聊时发图片", "Pictures in small talk"),
                                   subtitle: model.imageOn
-                                      ? L10n.s("网络上的照片，或者让 AI 画一张；每天最多 \(model.config.watcher.companion.imagesPerDay) 张",
-                                               "Web photos or AI drawings; up to \(model.config.watcher.companion.imagesPerDay)/day")
+                                      ? L10n.s("网络上的照片，或者让 AI 画一张；发多少跟着你的反应走",
+                                               "Web photos or AI drawings; how many follows your reactions")
                                       : L10n.s("网络上的照片；在“模型”页配置 AI 画图后，它也能自己画",
                                                "Web photos; enable AI Image Generation under Models for drawings too"),
                                   help: .chatImages, isOn: $model.config.watcher.companion.chatImages)
                 }
-            }
-            RaySection {
-                TextEditor(text: $model.todayGoal)
-                    .font(.body)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 44, maxHeight: 80)
-                HStack {
-                    if goalSaved.v { Label(L10n.s("已保存", "Saved"), systemImage: "checkmark").font(.caption).foregroundStyle(.secondary) }
-                    Spacer()
-                    Button(L10n.s("保存", "Save")) { model.saveGoal(); goalSaved.v = true }
-                }
-            } header: { Text(L10n.s("今天的目标", "Today's Goal")) } footer: {
-                Text(L10n.s("写下目标后，你明显跑偏一段时间时它会提醒你。",
-                            "Once set, she'll nudge you if you drift away from it for a while."))
+            } footer: {
+                Text(L10n.s("不用设频率和安静时段：她看你的反应调整说多说少；你专心干活时少打扰，除非你忙的时候也爱接话；深夜照样陪你，但只显示字幕、不出声。",
+                            "No pace or quiet-hours settings: she adjusts to how you react, holds back while you're focused (unless you like chatting then), and late at night still keeps you company — captions only, no voice."))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .onChange(of: model.todayGoal) { _, _ in goalSaved.v = false }
+            RaySection {
+                HelpToggleRow(title: L10n.s("技术建议", "Technical tips"),
+                              subtitle: model.tipsAutomatic
+                                  ? (model.tipsOn
+                                     ? L10n.s("像旁边坐着一位高手：更好的写法、隐患、方案推荐（看到你常写代码，自动打开了）",
+                                              "Like an expert friend beside you: better approaches, pitfalls, recommendations (on automatically — you write code)")
+                                     : L10n.s("像旁边坐着一位高手：更好的写法、隐患、方案推荐（看到你常写代码就会自动打开）",
+                                              "Like an expert friend beside you: better approaches, pitfalls, recommendations (turns on by itself once she sees you code)"))
+                                  : L10n.s("像旁边坐着一位高手：更好的写法、隐患、方案推荐",
+                                           "Like an expert friend beside you: better approaches, pitfalls, recommendations"),
+                              help: .tips, isOn: $model.tipsOn)
+                ToggleRow(title: L10n.s("每天自动小结", "Automatic daily debrief"),
+                          subtitle: L10n.s("收工的时候写：看你平时几点忙完，等你歇下来再给",
+                                           "Written when you wrap up: she learns when your workday usually ends and waits until you wind down"),
+                          isOn: Binding(
+                    get: { model.config.watcher.debriefTime != nil },
+                    set: { model.config.watcher.debriefTime = $0 ? (CompanionDefaults.debriefFallback) : nil }))
+            }
+            RaySection {
+                Toggle(L10n.s("更多", "More"), isOn: $more.v)
+                if more.v {
+                    ToggleRow(title: L10n.s("出现报错时提醒", "Alert on errors"),
+                              subtitle: L10n.s("终端或 IDE 里冒出新的错误；按过几次 Esc 就只说要紧的",
+                                               "New errors in your terminal or IDE; after a few Esc presses only the important ones"),
+                              isOn: $model.config.watcher.errorRadar)
+                    ToggleRow(title: L10n.s("发送前检查", "Pre-send check"),
+                              subtitle: L10n.s("消息、邮件、提交信息打完停顿时看一遍", "Checks messages, emails, and commits when you pause"),
+                              isOn: $model.config.watcher.preSendCheck)
+                }
+            }
         }
-        .onAppear { model.loadGoal() }
     }
+}
+
+enum CompanionDefaults {
+    static let debriefFallback = WatcherConfig().debriefTime ?? "18:30"
 }
 
 // MARK: - 记忆
@@ -499,10 +639,20 @@ private struct PromptsTab: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             RaySection {
+                if model.config.memory.enabled, let store = model.memory {
+                    LearnedAboutMe(store: store) { model.tab = SettingsPage.memory.rawValue }
+                }
                 PromptEditor(model: model, file: .profile,
-                             placeholder: L10n.s("例如：职业是……，最近在忙……；长期目标是……；容易分心刷视频",
-                                                 "e.g. Role, current projects, long-term goals, common distractions"))
-            } header: { Text(L10n.s("关于我", "About Me")) }
+                             placeholder: L10n.s("不用从头写：她会从聊天里记住你。她没记住或者记错的，写在这里",
+                                                 "No need to write it all: she learns from your chats. Add what she missed or got wrong"))
+            } header: { Text(L10n.s("关于我", "About Me")) } footer: {
+                Text(model.config.memory.enabled
+                     ? L10n.s("上面是她从聊天里记下的，不对就删掉；下面写的优先。",
+                              "Above: what she picked up from your chats — delete anything wrong. What you write below wins.")
+                     : L10n.s("打开“记忆”页的长期记忆后，她会自己记住你，这里就不用写了。",
+                              "Turn on Long-Term Memory and she'll learn about you herself — no need to fill this in."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             RaySection {
                 Toggle(L10n.s("修改内置提示词", "Edit built-in prompts"), isOn: $advanced.v)
                 if advanced.v {
@@ -524,6 +674,43 @@ private struct PromptsTab: View {
                                     "Core guardrails (no hollow check-ins, no mood assertions, no clinginess) always stay active.")).font(.caption).foregroundStyle(.secondary)
                         PromptEditor(model: model, file: .companion, placeholder: "")
                     }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L10n.s("技术建议的标准", "Technical-Tip Criteria")).font(.headline)
+                        Text(L10n.s("“必须具体、不说空话、拿不准不说”等底线始终保留。",
+                                    "Core guardrails (be concrete, no generic advice, silent when unsure) always stay active.")).font(.caption).foregroundStyle(.secondary)
+                        PromptEditor(model: model, file: .tips, placeholder: "")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// "About me" as she already knows it: the memory facts about the user's life, interests, people and preferences
+/// (newest first), each deletable — so the profile box is for corrections, not for typing a bio from scratch.
+private struct LearnedAboutMe: View {
+    @ObservedObject var store: MemoryStore
+    let showAll: () -> Void
+    static let shown = 8
+
+    var body: some View {
+        let facts = store.facts.filter { $0.kind != .mood }.sorted { $0.updatedAt > $1.updatedAt }
+        if facts.isEmpty {
+            Text(L10n.s("她还没记下关于你的事，多聊几次就会出现在这里。", "Nothing learned about you yet — chat a few times and it shows up here."))
+                .font(.callout).foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(facts.prefix(Self.shown)) { f in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(f.kind.label).font(.caption).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+                        Text(f.text).textSelection(.enabled)
+                        Spacer()
+                        Button { store.delete(f.id) } label: { Image(systemName: "trash") }
+                            .buttonStyle(.borderless).help(L10n.s("删除这条", "Delete"))
+                    }
+                }
+                if facts.count > Self.shown {
+                    Button(L10n.s("全部 \(facts.count) 条…", "All \(facts.count)…"), action: showAll).buttonStyle(.link)
                 }
             }
         }
@@ -606,12 +793,12 @@ private struct ModelsTab: View {
                 LabeledContent(L10n.s("模型 ID", "Model ID")) {
                     TextField("", text: $model.mainModel, prompt: Text(L10n.s("例如 deepseek-chat", "e.g. gpt-4o / claude-sonnet"))).labelsHidden()
                 }
-                ToggleRow(title: L10n.s("后台判断关闭思考", "Disable thinking for watcher"),
-                          subtitle: L10n.s("主动开口更快；对话不受影响", "Faster proactive checks; chat is unaffected"),
-                          isOn: $model.watcherThinkingOff)
                 HStack {
                     Button(L10n.s("测速", "Test Speed")) { model.testLatency(.watcher) }
                     if let r = model.latency[.watcher] { Text(r).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                }
+                if let t = model.thinkingStatus {
+                    Text(t).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
             RaySection {
@@ -678,13 +865,14 @@ private struct ModelsTab: View {
 }
 
 /// API key row: secure field + save; shows whether a key is stored.
-private struct KeyField: View {
+struct KeyField: View {
     @ObservedObject var model: SettingsModel
     let provider: String
     @ObservedObject var draft: Local<String>
+    var label = "API Key"
 
     var body: some View {
-        LabeledContent("API Key") {
+        LabeledContent(label) {
             HStack {
                 SecureField("", text: $draft.v,
                             prompt: Text(model.hasKey(provider) ? L10n.s("已设置（输入新值替换）", "Set (enter new value to replace)")
@@ -838,8 +1026,11 @@ private struct VoiceTab: View {
                     }
                 }
                 ToggleRow(title: L10n.s("主动提醒时朗读", "Speak proactive remarks"),
-                          subtitle: L10n.s("关掉后只显示字幕", "When off, captions only"),
+                          subtitle: L10n.s("包括闲聊和技术建议；开会时、关掉后只显示字幕", "Includes small talk and tips; captions only in meetings or when off"),
                           isOn: $model.config.ui.speakRemarks)
+                ToggleRow(title: L10n.s("打字提问也朗读回答", "Speak answers to typed questions"),
+                          subtitle: L10n.s("只读开头的结论，详情不读", "Only the short answer is read, never the details"),
+                          isOn: $model.config.ui.speakAnswers)
                 HStack {
                     Button(L10n.s("试听", "Preview")) { model.saveNow(); model.previewVoice() }
                     Spacer()
@@ -876,8 +1067,8 @@ private struct PrivacyTab: View {
                 StringListEditor(items: $model.config.privacy.sensitiveDomains,
                                  placeholder: L10n.s("bank.com 或 *.bank.com", "bank.com or *.bank.com"))
             } header: { Text(L10n.s("敏感网站", "Sensitive Sites")) } footer: {
-                Text(L10n.s("打开这些网站时跳过截图。无痕窗口会自动跳过。",
-                            "Screenshots are skipped on these domains. Private/incognito windows are skipped automatically."))
+                Text(L10n.s("一般不用填：网银、券商、病历、报税这类网站她会自己认出来并跳过截图（第一次打开新网站时只问一次域名，问清楚前不截图）。无痕窗口也会自动跳过。她没认出来的写在这里。",
+                            "Usually nothing to add: banking, brokerage, medical-record and tax sites are recognized and never captured (a new site is checked once by domain only, and isn't captured until then). Private windows are skipped too. Add any she misses here."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             RaySection {

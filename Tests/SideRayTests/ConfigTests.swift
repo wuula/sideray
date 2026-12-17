@@ -10,14 +10,20 @@ import Testing
     }
 
     @Test func partialOverrideKeepsOtherDefaults() throws {
-        let json = #"{"interrupt": {"cooldownSeconds": 0}, "ui": {"speakTypedReplies": true}}"#
+        let json = #"{"interrupt": {"cooldownSeconds": 0}, "ui": {"speakAnswers": false}}"#
         let cfg = try ConfigCodec.decode(Data(json.utf8))
         #expect(cfg.interrupt.cooldownSeconds == 0)
         #expect(cfg.interrupt.maxPerHour == 4)
         #expect(cfg.interrupt.minUrgency == .medium)
-        #expect(cfg.ui.speakTypedReplies == true)
+        #expect(cfg.ui.speakAnswers == false)
         #expect(cfg.ui.captionLingerSeconds == 4)
         #expect(cfg.roles == RolesConfig())
+    }
+
+    @Test func legacySpeakTypedRepliesIsIgnored() throws {
+        // Old configs saved the old default (false) without anyone choosing it: answers are spoken now.
+        let cfg = try ConfigCodec.decode(Data(#"{"ui": {"speakTypedReplies": false}}"#.utf8))
+        #expect(cfg.ui.speakAnswers == true)
     }
 
     @Test func nullMaxPerHourMeansUnlimited() throws {

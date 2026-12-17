@@ -22,9 +22,13 @@ enum Paths {
     static var config: URL { home.appendingPathComponent("config.json") }
     static var memoryDir: URL { home.appendingPathComponent("memory", isDirectory: true) }
     static var logsDir: URL { home.appendingPathComponent("logs", isDirectory: true) }
-    /// Custom avatar pictures (idle.png, speaking.png, …).
-    static var avatarDir: URL { home.appendingPathComponent("avatar", isDirectory: true) }
+    /// The avatar library: one sub-folder per look (idle.png, speaking.gif, …); see `AvatarLibrary`.
+    static var avatarsDir: URL { home.appendingPathComponent("avatars", isDirectory: true) }
+    /// Before the library there was a single look here; moved into `avatarsDir` on launch.
+    static var legacyAvatarDir: URL { home.appendingPathComponent("avatar", isDirectory: true) }
     static var journal: URL { home.appendingPathComponent("journal.sqlite") }
+    /// Last tool list of each MCP server, so servers needn't be connected until a tool is actually called.
+    static var mcpCache: URL { home.appendingPathComponent("mcp-tools.json") }
 
     static func ensureDirectories() {
         for dir in [home, memoryDir, logsDir] {

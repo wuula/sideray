@@ -303,7 +303,8 @@ enum DemoRecorder {
         await pause(0.8)
         h.caption.show(line)
         h.avatar.mood = .sharing
-        h.imageBubble.show(ChatImage(kind: .generate, query: "sunset", file: pics.sunset, credit: L10n.s("插画", "Illustration")), linger: 6)
+        h.imageBubble.show(ChatImage(kind: .generate, query: "sunset", file: pics.sunset, credit: L10n.s("插画", "Illustration")), linger: 6,
+                           beside: h.caption.placement)
         _ = h.thread.add(.her, .chat, text: line, kind: .image, imagePath: pics.sunset.path,
                          credit: L10n.s("插画", "Illustration"), at: d.clock)
         await pause(3.6)

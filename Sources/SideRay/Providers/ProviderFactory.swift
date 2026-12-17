@@ -1,6 +1,6 @@
 import Foundation
 
-enum ModelRole: String, Sendable { case watcher, chat, realtime, verifier }
+enum ModelRole: String, Sendable { case watcher, chat, realtime }
 
 /// Resolves a role (watcher/chat) to a concrete provider instance + model from config and the KeyStore.
 enum ProviderFactory {
@@ -19,9 +19,6 @@ enum ProviderFactory {
         case .chat: rc = config.roles.chat
         case .realtime:
             guard let r = config.roles.realtime else { throw LLMError.unknownProvider("roles.realtime") }
-            rc = r
-        case .verifier:
-            guard let r = config.roles.verifier else { throw LLMError.unknownProvider("roles.verifier") }
             rc = r
         }
         guard let pc = config.providers[rc.provider] else { throw LLMError.unknownProvider(rc.provider) }

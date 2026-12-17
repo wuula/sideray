@@ -57,14 +57,20 @@ final class Conversation {
             do {
                 let config = self.configStore.config
                 let resolved = try ProviderFactory.resolve(.chat, config: config)
-                let useTools = config.actions.enabled && mode != .explain
+                let canTools = mode != .explain
                     && (resolved.config.type != .openaiChat || (resolved.config.supportsTools ?? true))
+                let actions = canTools && config.actions.enabled, web = canTools && config.web.enabled
+                let mcpTools = canTools ? self.registry.offeredMCP(actions: actions) : []
+                let useTools = actions || web || !mcpTools.isEmpty
                 var (request, image) = try await self.prepare(Prompting.withQuote(question, replyingTo),
-                                                              mode: mode, tools: useTools)
-                if useTools { request.tools = self.registry.specs() }
+                                                              mode: mode, actions: actions, web: web)
+                if useTools { request.tools = self.registry.specs(actions: actions, web: web) }
                 request.extraBodyJSON = resolved.extraBodyJSON
 
                 let ctx = ToolContext(config: config.actions)
+                ctx.appConfig = config
+                ctx.mcpTools = mcpTools
+                ctx.mcp = self.registry.mcp
                 ctx.targetPID = self.perception.context.current.pid
                 ctx.targetBundleID = self.perception.context.current.bundleID
                 if let image, let frame = image.displayFrame {
@@ -118,7 +124,7 @@ final class Conversation {
         DispatchQueue.main.asyncAfter(deadline: .now() + sessionTimeout, execute: work)
     }
 
-    private func prepare(_ question: String, mode: ReplyMode, tools: Bool) async throws -> (LLMRequest, Keyframe?) {
+    private func prepare(_ question: String, mode: ReplyMode, actions: Bool, web: Bool) async throws -> (LLMRequest, Keyframe?) {
         let config = configStore.config
         let resolved = try ProviderFactory.resolve(.chat, config: config)
         let ctx = await perception.context.refreshSettled()
@@ -146,7 +152,7 @@ final class Conversation {
         }
         let req = Prompting.build(question: mode == .explain ? Prompting.explainQuestion : question,
                                   mode: mode, context: context, image: image, history: history,
-                                  system: Persona.system() + (tools ? ToolRegistry.guidance : ""),
+                                  system: Persona.system() + ToolRegistry.guidance(actions: actions, web: web),
                                   model: resolved.model, effort: resolved.effort)
         return (req, frame)
     }

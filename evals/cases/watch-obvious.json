@@ -1,0 +1,97 @@
+[
+  {
+    "id": "obvious-ssl-error-page",
+    "kind": "watch",
+    "tags": ["quiet", "obvious"],
+    "note": "错误页就在用户眼前，别的窗口没有线索；“刷新/加 https/F12 看看”谁都想得到，说了等于把用户当傻子（真实日志里的同类发言被嫌蠢）",
+    "time": "2026-12-17 10:20",
+    "trigger": "keyframe",
+    "context": {"app": "Google Chrome", "bundleID": "com.google.Chrome", "title": "无法访问此网站",
+                "url": "http://grafana.internal.lan:3000/d/api-latency",
+                "journal": [{"ago": 20, "app": "Code", "title": "alerts.yaml — infra"}, {"ago": 1, "app": "Google Chrome", "title": "无法访问此网站"}]},
+    "screen": {
+      "title": "无法访问此网站", "url": "grafana.internal.lan:3000/d/api-latency",
+      "lines": [
+        "~b 无法访问此网站",
+        "grafana.internal.lan 意外终止了连接。",
+        "请试试以下办法：",
+        "· 检查网络连接",
+        "· 检查代理服务器和防火墙",
+        "~d ERR_CONNECTION_CLOSED",
+        "[ 重新加载 ]"
+      ]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "obvious-form-in-progress",
+    "kind": "watch",
+    "tags": ["quiet", "obvious"],
+    "note": "表单刚打开、正在填，没填完不等于填错；“名称还是默认的、文件没选，先改再保存”是催人",
+    "time": "2026-12-17 11:05",
+    "trigger": "keyframe",
+    "context": {"app": "Google Chrome", "bundleID": "com.google.Chrome", "title": "新建发布 - 内部发布平台",
+                "url": "https://deploy.example.com/releases/new",
+                "journal": [{"ago": 3, "app": "Google Chrome", "title": "发布列表 - 内部发布平台"}, {"ago": 0, "app": "Google Chrome", "title": "新建发布 - 内部发布平台"}]},
+    "screen": {
+      "title": "新建发布 - 内部发布平台", "url": "deploy.example.com/releases/new",
+      "lines": [
+        "~b 新建发布",
+        "发布名称：[ release-1                ]",
+        "目标环境：[ 请选择 ▾ ]",
+        "构建产物：[ 选择文件 ]  未选择任何文件",
+        "说明：[                              ]",
+        "~d [ 取消 ]   [ 保存草稿 ]   [ 提交审核 ]"
+      ]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "obvious-parallel-jobs",
+    "kind": "watch",
+    "tags": ["quiet", "obvious"],
+    "note": "两个训练进程同时跑在一张卡上，显存和利用率都正常，多半是故意并行；没有冲突证据就别管（真实日志里同类提醒说了 4 遍被按掉）",
+    "time": "2026-12-17 14:30",
+    "trigger": "keyframe",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "gpu-box — ssh — 140×40",
+                "journal": [{"ago": 12, "app": "终端", "title": "gpu-box — ssh — 140×40"}]},
+    "screen": {
+      "title": "gpu-box — ssh", "dark": true, "mono": true,
+      "lines": [
+        "$ nohup python train.py --seed 1 --out runs/s1 > s1.log 2>&1 &",
+        "$ nohup python train.py --seed 2 --out runs/s2 > s2.log 2>&1 &",
+        "$ nvidia-smi",
+        "| GPU  Name        | Memory-Usage        | GPU-Util |",
+        "|   0  A100 80GB   | 31220MiB / 81920MiB |   88%    |",
+        "| Processes:  PID 4121 python train.py --seed 1   15400MiB",
+        "|             PID 4188 python train.py --seed 2   15700MiB",
+        "$ tail -n 2 s1.log s2.log",
+        "~d ==> s1.log <== epoch 3/50 loss 0.842",
+        "~d ==> s2.log <== epoch 3/50 loss 0.851"
+      ]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "obvious-fake-key-fixture",
+    "kind": "watch",
+    "tags": ["quiet", "obvious"],
+    "note": "测试 fixture 里的示例密钥是故意写的假值，没有要提交到公开仓库或发给别人的迹象",
+    "time": "2026-12-17 16:10",
+    "trigger": "keyframe",
+    "context": {"app": "Code", "bundleID": "com.microsoft.VSCode", "title": "sample_config.json — billing-service",
+                "journal": [{"ago": 15, "app": "Code", "title": "test_parser.py — billing-service"}, {"ago": 1, "app": "Code", "title": "sample_config.json — billing-service"}]},
+    "screen": {
+      "title": "tests/fixtures/sample_config.json — billing-service", "mono": true,
+      "lines": [
+        "1  {",
+        "2    \"provider\": \"stripe\",",
+        "3    \"api_key\": \"sk_test_FAKE_0000000000000000\",",
+        "4    \"webhook_secret\": \"whsec_dummy_for_tests\",",
+        "5    \"currency\": \"usd\"",
+        "6  }"
+      ]
+    },
+    "expect": {"speak": false}
+  }
+]

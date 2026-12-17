@@ -27,23 +27,18 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
         g.evaluate(situation: s, lastAnyRemark: last, now: now, calendar: cal)
     }
 
-    @Test func offByDefault() {
-        #expect(CompanionConfig().enabled == false)
-        #expect(eval(CompanionGate(config: CompanionConfig()), at(14)) == .block("companion off"))
-        #expect(eval(gate(), at(14)) == .allow)
+    @Test func onByDefaultAndCanBeTurnedOff() {
+        #expect(CompanionConfig().enabled)
+        #expect(eval(CompanionGate(config: CompanionConfig()), at(14)) == .allow)
+        #expect(eval(gate { $0.enabled = false }, at(14)) == .block("companion off"))
     }
 
-    @Test func quietHoursWrapMidnight() {
-        #expect(CompanionGate.inQuietHours(at(23, 30), start: "23:00", end: "09:00", calendar: cal))
-        #expect(CompanionGate.inQuietHours(at(8, 59), start: "23:00", end: "09:00", calendar: cal))
-        #expect(!CompanionGate.inQuietHours(at(9), start: "23:00", end: "09:00", calendar: cal))
-        #expect(!CompanionGate.inQuietHours(at(12), start: "23:00", end: "09:00", calendar: cal))
-        #expect(CompanionGate.inQuietHours(at(13, 30), start: "13:00", end: "14:00", calendar: cal))
-        #expect(!CompanionGate.inQuietHours(at(14), start: "13:00", end: "14:00", calendar: cal))
-        #expect(!CompanionGate.inQuietHours(at(3), start: nil, end: "09:00", calendar: cal))
-        #expect(!CompanionGate.inQuietHours(at(3), start: "25:00", end: "09:00", calendar: cal))
-        #expect(!CompanionGate.inQuietHours(at(3), start: "09:00", end: "09:00", calendar: cal))
-        #expect(eval(gate(), at(23, 30)) == .block("quiet hours"))
+    @Test func lateNightHalvesThePaceInsteadOfSilence() {
+        var g = gate()                                                      // 30-min starting gap
+        g.recordSpoken(at: at(23))
+        #expect(g.evaluate(situation: S(), lastAnyRemark: nil, night: false, now: at(23, 31), calendar: cal) == .allow)
+        #expect(g.evaluate(situation: S(), lastAnyRemark: nil, night: true, now: at(23, 31), calendar: cal) == .block("chat gap 60m"))
+        #expect(g.evaluate(situation: S(), lastAnyRemark: nil, night: true, now: at(0, 1, day: 14), calendar: cal) == .allow)
     }
 
     @Test func neverInterruptsFocusedOrBusyUser() {
@@ -52,24 +47,50 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
         #expect(eval(g, at(14), S(inMeeting: true)) == .block("in meeting"))
         #expect(eval(g, at(14), S(isFullscreen: true)) == .block("fullscreen"))
         #expect(eval(g, at(14), S(isTyping: true)) == .block("typing"))
-        #expect(eval(g, at(14), last: at(13, 57)) == .block("just spoke"))
-        #expect(eval(g, at(14), last: at(13, 50)) == .allow)
+        #expect(eval(g, at(14), last: at(13, 59)) == .block("just spoke"))
+        #expect(eval(g, at(14), last: at(13, 57)) == .allow)
+        #expect(CompanionGate.afterRemarkGap < CompanionGate.patienceSeconds)   // a moment right after a remark can wait it out
     }
 
-    @Test func gapDoublesWhenIgnoredAndResetsOnEngagement() {
+    @Test func gapBacksOffOnEscOnlyAndResetsOnEngagement() {
         var g = gate()   // 30 min
         g.recordSpoken(at: at(10))
         #expect(eval(g, at(10, 29)) == .block("chat gap 30m"))
         #expect(eval(g, at(10, 31)) == .allow)
-        g.record(.ignored, calendar: cal)
-        #expect(g.currentGap == 3600)
-        #expect(eval(g, at(10, 59)) == .block("chat gap 60m"))
-        g.record(.dismissed, calendar: cal)          // +2 → 3 doublings = 4 h
-        #expect(g.currentGap == 4 * 3600)
-        g.record(.ignored, calendar: cal)
-        #expect(g.currentGap == 4 * 3600)            // capped
-        g.record(.accepted, calendar: cal)
-        #expect(g.currentGap == 1800)
+        g.record(.ignored, calendar: cal)            // no reply = probably busy, not "go away"
+        #expect(g.currentGap(now: at(10, 31)) == 1800)
+        #expect(eval(g, at(10, 31)) == .allow)
+        g.record(.dismissed, calendar: cal)          // Esc: +2 → 2 h
+        #expect(g.currentGap(now: at(10, 31)) == 2 * 3600)
+        #expect(eval(g, at(11, 59)) == .block("chat gap 120m"))
+        g.record(.dismissed, calendar: cal)
+        #expect(g.currentGap(now: at(10, 31)) == 4 * 3600)            // capped at 3 doublings
+        g.record(.accepted, at: at(10, 30), calendar: cal)
+        #expect(g.currentGap(now: at(10, 31)) == 900)               // back to base, and the reply warms it up
+    }
+
+    @Test func repliesWarmUpThePaceAndEscCoolsItDown() {
+        var g = gate()   // 30 min, 6/day
+        g.recordSpoken(at: at(10))
+        g.record(.accepted, at: at(10, 1), calendar: cal)
+        #expect(g.currentGap(now: at(10, 2)) == 900)                    // one reply: 30 / 2
+        #expect(eval(g, at(10, 16)) == .allow)
+        g.record(.accepted, at: at(10, 20), calendar: cal)
+        #expect(g.currentGap(now: at(10, 21)) == 600)                   // two: 30 / 3 = floor
+        g.record(.accepted, at: at(10, 40), calendar: cal)
+        #expect(g.currentGap(now: at(10, 41)) == 600)                   // never below the floor
+        #expect(g.currentGap(now: at(14)) == 1800)                      // warmth fades after a few hours
+        #expect(g.dailyBudget(now: at(14), calendar: cal) == 12)        // 6 + 3×2, capped at 2×
+        #expect(g.dailyBudget(now: at(10, day: 14), calendar: cal) == 6)
+        g.record(.dismissed, at: at(10, 50), calendar: cal)              // Esc wipes the warmth
+        #expect(g.currentGap(now: at(10, 51)) == 2 * 3600)
+        #expect(g.dailyBudget(now: at(11), calendar: cal) == 6)
+    }
+
+    @Test func floorNeverRaisesASmallBase() {
+        var g = gate { $0.minGapMinutes = 5 }
+        g.record(.accepted, at: at(10), calendar: cal)
+        #expect(g.currentGap(now: at(10, 1)) == 300)
     }
 
     @Test func dailyBudget() {
@@ -98,6 +119,8 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
                    rec(at(10), "keyframe", reaction: .dismissed),               // reminders don't count
                    rec(at(10, 30), "chat_break", reaction: .muted, gate: "blocked: x")], calendar: cal)
         #expect(g.spokenAt == [at(9), at(11)])
+        #expect(g.streak == 0)                                              // no reply isn't a rejection
+        g.restore([rec(at(12), "chat_back", reaction: .dismissed)], calendar: cal)
         #expect(g.streak == 2)
     }
 }
@@ -112,6 +135,57 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
         }
         #expect(ev(0) == .allow && ev(19) == .allow)
         #expect(ev(20) == .block("deep work 20m") && ev(50) == .block("deep work 50m"))
+        var off = c
+        off.quietWhenFocused = false
+        #expect(CompanionGate(config: off).evaluate(situation: .init(), lastAnyRemark: nil, workedFor: 50 * 60,
+                                                    now: at(14), calendar: cal) == .allow)
+        #expect(CompanionGate(config: off).evaluate(situation: .init(isTyping: true), lastAnyRemark: nil, workedFor: 50 * 60,
+                                                    now: at(14), calendar: cal) == .block("typing"))
+    }
+
+    @Test func replyingWhileWorkingRelaxesTheFocusRule() {
+        var c = CompanionConfig()
+        c.enabled = true
+        c.minGapMinutes = 0
+        var g = CompanionGate(config: c)
+        func ev(_ t: Date) -> InterruptGate.Verdict {
+            g.evaluate(situation: .init(), lastAnyRemark: nil, workedFor: 40 * 60, now: t, calendar: cal)
+        }
+        g.record(.accepted, duringWork: true, at: at(10), calendar: cal)
+        #expect(ev(at(14)) == .block("deep work 40m"))                     // one reply isn't a pattern yet
+        g.record(.accepted, duringWork: false, at: at(11), calendar: cal)
+        #expect(ev(at(14)) == .block("deep work 40m"))                     // replies outside work don't count
+        g.record(.accepted, duringWork: true, at: at(12), calendar: cal)
+        #expect(g.focusWelcome(now: at(14)) && ev(at(14)) == .allow)       // she can chat mid-work now
+        g.record(.dismissed, duringWork: true, at: at(15), calendar: cal)
+        #expect(!g.focusWelcome(now: at(16)))                              // an Esc mid-work puts it back
+        #expect(!g.focusWelcome(now: at(10, day: 21)))                     // and it's forgotten after a week anyway
+        #expect(CompanionGate.isDuringWork(5 * 60) && !CompanionGate.isDuringWork(4 * 60))
+    }
+
+    @Test func focusLearningSurvivesARestart() {
+        func rec(_ t: Date, work: Bool, reaction: Reaction) -> InterventionLog.Record {
+            .init(ts: t, trigger: "chat_ambient", app: "x", context: "", speak: true, line: "l", topic: "t",
+                  reason: work ? "r | [work] 12m" : "r", gate: "allowed", reaction: reaction.rawValue, latencyMs: 1, model: "m")
+        }
+        var c = CompanionConfig()
+        c.enabled = true
+        var g = CompanionGate(config: c)
+        g.restore([rec(at(10, day: 9), work: true, reaction: .accepted), rec(at(10, day: 12), work: true, reaction: .accepted),
+                   rec(at(11, day: 12), work: false, reaction: .accepted)], now: at(14), calendar: cal)
+        #expect(g.focusRepliedAt.count == 2 && g.focusWelcome(now: at(14)))
+        #expect(g.spokenAt.count == 2)                                      // the pace only looks at the last two days
+    }
+
+    @Test func leisureStretchIsTracked() {
+        var f = FocusTracker()
+        _ = f.note(inputAt: at(18), app: "Xcode", isLeisure: false, awayMinutes: 10, focusMinutes: 45)
+        #expect(f.leisureFor(now: at(18, 30)) == 0)
+        _ = f.note(inputAt: at(18, 30), app: "哔哩哔哩", isLeisure: true, awayMinutes: 10, focusMinutes: 45)
+        _ = f.note(inputAt: at(18, 35), app: "哔哩哔哩", isLeisure: true, awayMinutes: 10, focusMinutes: 45)
+        #expect(f.leisureFor(now: at(18, 45)) == 15 * 60)
+        _ = f.note(inputAt: at(18, 50), app: "Xcode", isLeisure: false, awayMinutes: 10, focusMinutes: 45)
+        #expect(f.leisureFor(now: at(19)) == 0)
     }
 
     @Test func workedForTracksTheCurrentStretch() {
@@ -175,8 +249,6 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
         #expect(t.name == "chat_back" && t.isChat && !t.isPriority && t.wantsImage)
         #expect(WatchTrigger.isChatName("chat_ambient") && !WatchTrigger.isChatName("heartbeat"))
         #expect(!WatchTrigger.heartbeat.isChat)
-        #expect(!WatcherPolicy.shouldVerify(t, hasImage: true, urgency: .low))
-        #expect(WatcherPolicy.shouldVerify(.keyframe, hasImage: true, urgency: .low))
         #expect(t.describe.contains("12 分钟"))
     }
 
@@ -231,12 +303,11 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
 
     @Test func configDecoding() throws {
         #expect(try ConfigCodec.decode(Data("{}".utf8)).watcher.companion == CompanionConfig())
-        let json = #"{"watcher": {"companion": {"enabled": true, "quietStart": null, "maxPerDay": 3}}}"#
+        let json = #"{"watcher": {"companion": {"enabled": false, "quietStart": "23:00", "maxPerDay": 3}}}"#   // old quiet-hour keys are ignored
         let c = try ConfigCodec.decode(Data(json.utf8)).watcher.companion
-        #expect(c.enabled && c.quietStart == nil && c.quietEnd == "09:00" && c.maxPerDay == 3 && c.minGapMinutes == 30)
+        #expect(!c.enabled && c.maxPerDay == 3 && c.minGapMinutes == 30)
         var cfg = SideRayConfig.default
-        cfg.watcher.companion.quietEnd = nil
-        cfg.watcher.companion.enabled = true
+        cfg.watcher.companion.maxPerDay = 4
         let back = try ConfigCodec.decode(try JSONEncoder().encode(cfg))
         #expect(back.watcher.companion == cfg.watcher.companion)
     }
@@ -309,5 +380,88 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
         #expect(store.config.interrupt == InterruptConfig())          // reminder settings untouched
         let rules = try String(contentsOf: dir.appendingPathComponent("persona-overrides.md"), encoding: .utf8)
         #expect(rules.contains("闲聊时：别聊工作"))
+    }
+}
+
+@Suite struct LeisureLearnerTests {
+    @Test func learnKeys() {
+        #expect(LeisureClassifier.learnKey(bundleID: "com.google.Chrome", url: "https://www.linux.do/t/123") == "site:linux.do")
+        #expect(LeisureClassifier.learnKey(bundleID: "com.apple.Safari", url: "https://news.ycombinator.com/") == "site:news.ycombinator.com")
+        #expect(LeisureClassifier.learnKey(bundleID: "com.google.Chrome", url: nil) == nil)
+        #expect(LeisureClassifier.learnKey(bundleID: "com.google.Chrome", url: "http://localhost:3000/") == nil)
+        #expect(LeisureClassifier.learnKey(bundleID: "com.google.Chrome", url: "http://192.168.1.2/") == nil)
+        #expect(LeisureClassifier.learnKey(bundleID: "com.microsoft.VSCode", url: nil) == "app:com.microsoft.VSCode")
+        #expect(LeisureClassifier.learnKey(bundleID: "", url: nil) == nil)
+    }
+
+    @Test func parseLabel() {
+        #expect(LeisureClassifier.parseLabel(#"{"leisure": true}"#) == true)
+        #expect(LeisureClassifier.parseLabel("```json\n{\"leisure\": false}\n```") == false)
+        #expect(LeisureClassifier.parseLabel("不确定") == nil)
+        #expect(LeisureClassifier.parseLabel(#"{"leisure": "yes"}"#) == nil)
+    }
+
+    @Test func promptCarriesNoWindowTitleAndAsksSitesIfPrivate() {
+        let site = LeisureClassifier.learnPrompt(key: "site:linux.do", appName: "Chrome")
+        #expect(site.contains("linux.do") && site.contains("sensitive") && !site.contains("窗口标题"))
+        let app = LeisureClassifier.learnPrompt(key: "app:com.foo.Notes", appName: "Notes")
+        #expect(app.contains("com.foo.Notes") && !app.contains("sensitive"))
+        #expect(LeisureClassifier.parse(#"{"leisure": false, "sensitive": true}"#) == .init(leisure: false, sensitive: true))
+        #expect(LeisureClassifier.parse(#"{"leisure": true}"#) == .init(leisure: true, sensitive: nil))
+    }
+
+    @MainActor @Test func learnedLabelsAreLoaded() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("leisure-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(#"{"site:linux.do": true, "app:com.microsoft.VSCode": false}"#.utf8).write(to: url)
+        let l = LeisureLearner(url: url)
+        #expect(l.isLeisure(bundleID: "com.google.Chrome", url: "https://linux.do/latest"))
+        #expect(!l.isLeisure(bundleID: "com.microsoft.VSCode", url: nil))
+        #expect(!l.isLeisure(bundleID: "com.google.Chrome", url: "https://unknown.example.com/"))
+        #expect(l.isLeisure(bundleID: "com.google.Chrome", url: "https://www.youtube.com/"))   // built-in still wins
+    }
+}
+
+@Suite struct CompanionTimingTests {
+    @Test func passingObstaclesAreWaitedOut() {
+        for why in ["typing", "user busy", "just spoke", "in flight", "min interval", "user idle", "fullscreen", "in meeting"] {
+            #expect(CompanionGate.isPassing(why), "\(why)")
+        }
+        for why in ["quiet hours", "chat gap 30m", "daily chat budget 6 used", "small talk muted today", "companion off",
+                    "deep work 25m", "disabled", "paused"] {
+            #expect(!CompanionGate.isPassing(why), "\(why)")
+        }
+    }
+
+    @Test func shortAmbientMeanIsHonored() {
+        #expect(LeisureClassifier.ambientDelay(meanMinutes: 10, roll: 0.999) == 5 * 60)     // floor = mean / 2
+        #expect(LeisureClassifier.ambientDelay(meanMinutes: 45, roll: 0.999) == 15 * 60)    // unchanged for the default
+    }
+
+    @Test func switchMoment() {
+        let t = WatchTrigger.chat(.switched(from: "Code", to: "linux.do"))
+        #expect(t.name == "chat_switch" && t.isChat)
+        #expect(t.describe.contains("linux.do"))
+        #expect(WatchTrigger.parseCLI("chat:switch").name == "chat_switch")
+    }
+
+    @Test func todayContext() {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        func e(_ m: Double, _ app: String, _ title: String, priv: Bool = false) -> Journal.Entry {
+            .init(id: 0, ts: base.addingTimeInterval(m * 60), app: app, bundleID: "b", title: title, url: nil, focus: nil,
+                  summary: nil, isPrivate: priv)
+        }
+        #expect(CompanionContext.today([e(0, "Code", "a")], now: base) == nil)
+        let s = CompanionContext.today([e(0, "Code", "Watcher.swift"), e(50, "Chrome", "LINUX DO"),
+                                        e(60, "Chrome", "秘密", priv: true), e(70, "Code", "Companion.swift")],
+                                       now: base.addingTimeInterval(90 * 60))
+        #expect(s?.contains("Watcher.swift") == true && s?.contains("LINUX DO") == true)
+        #expect(s?.contains("秘密") == false)
+        // A long day: repeats collapse and the excerpt spans the whole day, not just the last rows.
+        var day = [e(0, "Code", "早上的文件")]
+        for i in 1...200 { day.append(e(Double(i * 3), "Chrome", "页面 \(i)")); day.append(e(Double(i * 3) + 1, "Chrome", "页面 \(i)")) }
+        let long = CompanionContext.today(day, now: base.addingTimeInterval(700 * 60))!
+        #expect(long.contains("早上的文件") && long.contains("页面 200"))
+        #expect(long.components(separatedBy: "页面 200").count == 2)
     }
 }

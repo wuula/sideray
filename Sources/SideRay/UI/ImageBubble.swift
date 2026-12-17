@@ -1,6 +1,7 @@
 import AppKit
 
-/// A picture that comes with a small-talk line: shown just under the caption, doesn't take focus,
+/// A picture that comes with a small-talk line: shown just under the caption (or under her speech bubble when
+/// she's docked), doesn't take focus,
 /// click opens it full size (Preview), fades after a while. Esc dismisses it with the caption.
 @MainActor
 final class ImageBubble {
@@ -46,17 +47,16 @@ final class ImageBubble {
         return NSSize(width: (size.width * s).rounded(), height: (size.height * s).rounded())
     }
 
-    func show(_ image: ChatImage, linger: TimeInterval = 20) {
+    /// `beside`: the caption's speech-bubble placement when she's docked (nil = under the top caption strip).
+    func show(_ image: ChatImage, linger: TimeInterval = 20,
+              beside: (bubble: BubbleGeometry.Placement, area: NSRect)? = nil) {
         guard let img = NSImage(contentsOf: image.file) else { return }
         hideWork?.cancel()
         file = image.file
         let fit = Self.fitted(img.size)
         let pad: CGFloat = 8, creditH: CGFloat = 14
         let size = NSSize(width: max(fit.width + pad * 2, 160), height: fit.height + pad * 2 + creditH)
-        let screen = HUDGeometry.screen()
-        let top = HUDGeometry.top(of: screen) - Self.captionHeight - 8
-        panel.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: top - size.height, width: size.width, height: size.height),
-                       display: true)
+        panel.setFrame(Self.frame(size, beside: beside), display: true)
         background.frame = NSRect(origin: .zero, size: size)
         imageView.image = img
         imageView.frame = NSRect(x: (size.width - fit.width) / 2, y: pad + creditH, width: fit.width, height: fit.height)
@@ -71,6 +71,19 @@ final class ImageBubble {
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.hide() } }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + linger, execute: work)
+    }
+
+    /// Follow the caption bubble when she's dragged.
+    func reanchor(beside: (bubble: BubbleGeometry.Placement, area: NSRect)?) {
+        guard isVisible else { return }
+        panel.setFrame(Self.frame(panel.frame.size, beside: beside), display: true)
+    }
+
+    private static func frame(_ size: NSSize, beside: (bubble: BubbleGeometry.Placement, area: NSRect)?) -> NSRect {
+        if let beside { return BubbleGeometry.stack(size, under: beside.bubble, area: beside.area) }
+        let screen = HUDGeometry.screen()
+        let top = HUDGeometry.top(of: screen) - Self.captionHeight - 8
+        return NSRect(x: screen.frame.midX - size.width / 2, y: top - size.height, width: size.width, height: size.height)
     }
 
     func hide() {

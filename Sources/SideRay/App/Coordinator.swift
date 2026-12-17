@@ -51,11 +51,16 @@ final class Coordinator {
         conversation.finishInput = { [weak self] in self?.inputBar.reclaimAfterInput() }
 
         inputBar.onSubmit = { [weak self] q in self?.askTyped(q) }
+        inputBar.onLayout = { [weak self] in
+            guard let self else { return }
+            self.caption.reanchor()
+            self.imageBubble.reanchor(beside: self.caption.placement)
+        }
         inputBar.onClose = { [weak self] in
             guard let self else { return }
             self.conversation.cancel()
             self.resetInFlight()
-            if self.configStore.config.ui.speakTypedReplies { self.speechOut.stop() }
+            if self.configStore.config.ui.speakAnswers { self.speechOut.stop() }
             self.flushPendingRemark()
         }
 
@@ -130,7 +135,7 @@ final class Coordinator {
         speechIn.cancel()
         conversation.cancel()
         let ctx = perception.context.current
-        let privacy = PrivacyFilter.evaluate(ctx, config: cfg.privacy)
+        let privacy = perception.privacy   // includes sites learned to be private
         let context = Prompting.contextBlock(ctx, journal: [], privacy: privacy, hasImage: !privacy.isBlocked)
         let instructions = Persona.system() + "\n\n" + Persona.modeHint(.voice) + "\n\n" + context
         realtime.latestImage = { [weak self] in
@@ -158,8 +163,8 @@ final class Coordinator {
         }
         if !inputBar.isVisible, let asked = goalAskedAt, Date().timeIntervalSince(asked) < 900 {
             goalAskedAt = nil
-            inputBar.showPrompt(L10n.s("今天最重要的一件事是？（Enter 记下，Esc 跳过）",
-                                       "What's your one most important thing today? (Enter to save, Esc to skip)")) { [weak self] text in
+            inputBar.showPrompt(L10n.s("今天想搞定什么？（Enter 记下，Esc 跳过）",
+                                       "What do you want to get done today? (Enter to save, Esc to skip)")) { [weak self] text in
                 DailyGoalStore.write(text)
                 self?.thread.add(.me, .goal, text: text)
                 self?.caption.flash(L10n.s("记下了：\(text)", "Got it: \(text)"))
@@ -172,6 +177,13 @@ final class Coordinator {
     func flash(_ text: String) {
         guard !speechOut.isSpeaking, !speechIn.isRunning else { return }
         caption.flash(text)
+    }
+
+    /// Her docked figure moved: the speech bubble (and its picture) follow.
+    func reanchorBubbles() {
+        if inputBar.isVisible { inputBar.reanchor(); return }   // → onLayout moves the caption + picture too
+        caption.reanchor()
+        imageBubble.reanchor(beside: caption.placement)
     }
 
     func shutUp() {
@@ -203,14 +215,18 @@ final class Coordinator {
         caption.show(remark.decision.line)
         avatar.mood = remark.image == nil ? .speaking : .sharing
         if let img = remark.image {
-            imageBubble.show(img)
+            imageBubble.show(img, beside: caption.placement)
             thread.add(.her, remark.isChat ? .chat : .remark, text: remark.decision.line, kind: .image,
                        imagePath: img.file.path, credit: img.credit)
         } else {
             thread.add(.her, remark.isChat ? .chat : .remark, text: remark.decision.line)
         }
-        if MeetingDetector.inMeeting(perception.context.current) || !configStore.config.ui.speakRemarks {
-            caption.scheduleHide(after: configStore.config.ui.captionLingerSeconds + 2)   // caption only
+        // Late at night by the user's own rhythm: captions only (someone may be asleep nearby).
+        if MeetingDetector.inMeeting(perception.context.current) || !configStore.config.ui.speakRemarks
+            || perception.usage.isNight(Date()) {
+            // Caption only; a tip is a longer line, so it lingers long enough to read.
+            let extra = remark.isTip ? 4 + Double(remark.decision.line.count) / 8 : 2
+            caption.scheduleHide(after: configStore.config.ui.captionLingerSeconds + extra)
         } else {
             voiceReplyDone = true
             speechOut.begin()
@@ -237,7 +253,8 @@ final class Coordinator {
         guard var a = activeRemark, !a.reacted else { return }
         a.reacted = true
         activeRemark = a
-        watcher?.recordReaction(logID: a.remark.logID, topic: a.remark.decision.topic, reaction, chat: a.remark.isChat)
+        watcher?.recordReaction(logID: a.remark.logID, topic: a.remark.decision.topic, reaction, chat: a.remark.isChat,
+                                tip: a.remark.isTip)
     }
 
     /// The remark the user is probably answering (once per remark: afterwards it lives in the history).
@@ -270,14 +287,21 @@ final class Coordinator {
         guard cfg.watcher.dailyGoalPrompt, !isUserBusy, !caption.isVisible else { return }
         let ctx = perception.context.current
         guard !MeetingDetector.inMeeting(ctx), !ctx.isFullscreen, ActivityMonitor.idleSeconds() < 5 else { return }
+        let d = UserDefaults.standard
         let key = "dailyGoalAskedDay"
-        guard DailyGoal.shouldAsk(now: Date(), lastAskedDay: UserDefaults.standard.string(forKey: key),
-                                  goalWrittenToday: DailyGoalStore.writtenToday) else { return }
-        UserDefaults.standard.set(DailyGoal.dayKey(Date()), forKey: key)
+        // Did the last morning question get an answer? (Stops asking someone who never does — no setting.)
+        let streak = DailyGoal.unanswered(current: d.integer(forKey: "dailyGoalUnanswered"), lastAskedDay: d.string(forKey: key),
+                                          checkedDay: d.string(forKey: "dailyGoalCheckedDay"),
+                                          goalDay: DailyGoal.modifiedDay(DailyGoalStore.url))
+        d.set(streak.count, forKey: "dailyGoalUnanswered")
+        d.set(streak.checked, forKey: "dailyGoalCheckedDay")
+        guard DailyGoal.shouldAsk(now: Date(), lastAskedDay: d.string(forKey: key), goalWrittenToday: DailyGoalStore.writtenToday,
+                                  unanswered: streak.count) else { return }
+        d.set(DailyGoal.dayKey(Date()), forKey: key)
         goalAskedAt = Date()
-        caption.show(L10n.s("早。今天最重要的一件事是？按 ⌥Space 告诉我",
-                            "Morning. What's your one important thing today? Press ⌥Space to tell me"))
-        thread.add(.her, .goal, text: L10n.s("早。今天最重要的一件事是？", "Morning. What's your one important thing today?"))
+        caption.show(L10n.s("早～今天有什么想搞定的吗？想说就按 ⌥Space",
+                            "Morning! Anything you want to get done today? Press ⌥Space if you feel like telling me"))
+        thread.add(.her, .goal, text: L10n.s("早～今天有什么想搞定的吗？", "Morning! Anything you want to get done today?"))
         caption.scheduleHide(after: 8)
     }
 
@@ -309,7 +333,9 @@ final class Coordinator {
 
     func maybeDebrief() {
         let key = "debriefDay"
-        guard Debrief.isDue(now: Date(), at: configStore.config.watcher.debriefTime,
+        // When they wrap up for the day (learned end of work + switching to leisure), not at a fixed clock time.
+        let window = Debrief.window(fallback: configStore.config.watcher.debriefTime, usage: perception.usage)
+        guard Debrief.isDue(now: Date(), window: window, windingDown: watcher?.windingDown() ?? false,
                             lastDay: UserDefaults.standard.string(forKey: key)),
               !isUserBusy, !caption.isVisible, ActivityMonitor.idleSeconds() < 5,
               !MeetingDetector.inMeeting(perception.context.current) else { return }
@@ -373,7 +399,7 @@ final class Coordinator {
         case .high:
             inputBar.holdOpen = true
             defer { inputBar.holdOpen = false }
-            let ok = await confirmPanel.ask(summary, timeout: cfg.confirmTimeoutSeconds, below: inputBar.frame)
+            let ok = await confirmPanel.ask(summary, timeout: cfg.confirmTimeoutSeconds, below: inputBar.isDocked ? nil : inputBar.frame)
             if !ok { caption.flash(L10n.s("已取消：\(summary)", "Cancelled: \(summary)")) }
             return ok
         case .normal:
@@ -396,7 +422,7 @@ final class Coordinator {
     func speakAloud(_ text: String) {
         speechOut.stop()
         speechOut.begin()
-        speechOut.feed(fullText: text)
+        speechOut.feed(fullText: ReplyParts(text).lead)
         speechOut.finish()
     }
 
@@ -421,7 +447,7 @@ final class Coordinator {
         noteEngagement()
         thread.add(.me, .question, text: q)
         if Review.isMuteCommand(q) { muteLastRemark(); thread.add(.her, .note, text: L10n.s("好。", "Got it.")); return }
-        let speak = configStore.config.ui.speakTypedReplies
+        let speak = configStore.config.ui.speakAnswers
         if speak { speechOut.begin() }
         thread.pending = ""
         avatar.mood = .thinking
@@ -429,7 +455,7 @@ final class Coordinator {
             onDelta: { [weak self] full in
                 self?.thread.pending = full
                 self?.avatar.mood = .speaking
-                if speak { self?.speechOut.feed(fullText: full) }
+                if speak { self?.speechOut.feed(fullText: ReplyParts(full, streaming: true).lead) }
             },
             onFinish: { [weak self] full in
                 guard let self else { return }
@@ -453,7 +479,7 @@ final class Coordinator {
         resetInFlight()
         noteEngagement()
         if Review.isMuteCommand(q) { muteLastRemark(); inputBar.close(); return }
-        let speak = configStore.config.ui.speakTypedReplies
+        let speak = configStore.config.ui.speakAnswers
         if speak { speechOut.begin() }
         inputBar.beginReply(question: q)
         thread.add(.me, .question, text: q)
@@ -462,7 +488,7 @@ final class Coordinator {
             onDelta: { [weak self] full in
                 self?.inputBar.updateReply(full)
                 self?.avatar.mood = .speaking
-                if speak { self?.speechOut.feed(fullText: full) }
+                if speak { self?.speechOut.feed(fullText: ReplyParts(full, streaming: true).lead) }
             },
             onFinish: { [weak self] full in
                 self?.thread.add(.her, .answer, text: full)
@@ -536,14 +562,19 @@ final class Coordinator {
         avatar.mood = .thinking
         conversation.ask(q, mode: mode, replyingTo: quote, handlers: .init(
             onDelta: { [weak self] full in
+                let lead = ReplyParts(full, streaming: true).lead
+                guard !lead.isEmpty else { return }
                 self?.avatar.mood = .speaking
-                self?.caption.show(full)
-                self?.speechOut.feed(fullText: full)
+                self?.caption.show(lead)
+                self?.speechOut.feed(fullText: lead)
             },
             onFinish: { [weak self] full in
                 guard let self else { return }
                 self.thread.add(.her, .answer, text: full)
-                self.caption.show(full)
+                let parts = ReplyParts(full)
+                // The caption can't be clicked: the details wait in the chat window.
+                self.caption.show(parts.details == nil ? parts.lead
+                                  : parts.lead + L10n.s("（详情在聊天窗口）", " (details in the chat window)"))
                 self.voiceReplyDone = true
                 self.speechOut.finish()   // onIdle schedules the fade once speech ends
             },

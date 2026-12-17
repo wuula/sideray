@@ -33,16 +33,17 @@ enum ChatThreadLogic {
     /// Recent messages as plain text for a prompt, so a new conversation can continue the old one.
     /// nil when there's nothing recent enough.
     static func contextSummary(_ messages: [ChatMessage], now: Date = Date(), maxAge: TimeInterval = 24 * 3600,
-                               limit: Int = 12, excludingQuestion q: String? = nil) -> String? {
+                               limit: Int = 12, excludingQuestion q: String? = nil,
+                               include: (ChatMessage) -> Bool = { _ in true }, calendar: Calendar = .current) -> String? {
         var all = messages
         // The question being asked right now was just added to the thread; it's sent separately.
         // (`q` may carry a quote prefix — "[N 秒前你主动对用户说过…]" — so match on the end.)
         if let q, let last = all.last, last.from == .me, !last.text.isEmpty, q.hasSuffix(last.text) { all.removeLast() }
-        let recent = all.filter { now.timeIntervalSince($0.ts) < maxAge }.suffix(limit)
+        let recent = all.filter { now.timeIntervalSince($0.ts) < maxAge && include($0) }.suffix(limit)
         guard !recent.isEmpty else { return nil }
         let lines = recent.map { m -> String in
             let who = m.from == .me ? L10n.s("用户", "User") : L10n.s("你", "You")
-            let t = m.ts.formatted(date: .omitted, time: .shortened)
+            let t = stamp(m.ts, now: now, calendar: calendar)
             switch m.kind {
             case .text:
                 return L10n.s("\(t) \(who)：\(m.text.prefix(200))", "\(t) \(who): \(m.text.prefix(200))")
@@ -56,6 +57,23 @@ enum ChatThreadLogic {
         }
         return L10n.s("[最近的聊天记录]（你们之前聊过的，接着聊时参考；用户可能是在回应其中的某一句）\n",
                       "[Recent chat history] (for continuity; the user may be replying to one of these)\n") + lines.joined(separator: "\n")
+    }
+
+    /// What small talk needs from the thread: what you said, her small talk / answers / shares — not her
+    /// reminders, goal prompts or debriefs (noise for a friendly chat, and they crowd out the real conversation).
+    static func isConversation(_ m: ChatMessage) -> Bool {
+        m.from == .me || [.chat, .answer, .share].contains(m.source)
+    }
+
+    /// "14:05" today, "昨天 14:05" / "12-14 14:05" earlier — bare times across days read as today.
+    static func stamp(_ d: Date, now: Date, calendar: Calendar = .current) -> String {
+        let t = d.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(d, inSameDayAs: now) { return t }
+        if let y = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(d, inSameDayAs: y) {
+            return L10n.s("昨天 ", "Yesterday ") + t
+        }
+        let c = calendar.dateComponents([.month, .day], from: d)
+        return String(format: "%02d-%02d ", c.month ?? 0, c.day ?? 0) + t
     }
 
     /// Unread = quietly delivered messages after the last time the thread was seen.
@@ -155,8 +173,9 @@ final class ChatThreadStore: ObservableObject {
         onChange()
     }
 
-    func contextSummary(excludingQuestion q: String? = nil, now: Date = Date()) -> String? {
-        ChatThreadLogic.contextSummary(messages, now: now, excludingQuestion: q)
+    func contextSummary(excludingQuestion q: String? = nil, maxAge: TimeInterval = 24 * 3600, limit: Int = 12,
+                        include: (ChatMessage) -> Bool = { _ in true }, now: Date = Date()) -> String? {
+        ChatThreadLogic.contextSummary(messages, now: now, maxAge: maxAge, limit: limit, excludingQuestion: q, include: include)
     }
 
     /// "清空聊天记录".

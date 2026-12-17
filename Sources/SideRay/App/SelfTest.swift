@@ -13,11 +13,13 @@ enum SelfTest {
         let outDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SIDERAY_SELFTEST_OUT"] ?? "/tmp")
         try? await Task.sleep(for: .seconds(2.5))        // let perception produce a first keyframe
         coordinator.inputBar.show()
+        coordinator.inputBar.holdOpen = true   // a bare binary isn't the active app: losing focus would close it and cancel the reply
         let done = await withCheckedContinuation { (c: CheckedContinuation<String, Never>) in
             coordinator.onTypedReplyFinished = { c.resume(returning: $0) }
             coordinator.inputBar.onSubmit?(question)
         }
         coordinator.onTypedReplyFinished = nil
+        coordinator.inputBar.holdOpen = false
         print("SELFTEST reply: \(done)")
         try? await Task.sleep(for: .milliseconds(400))
         await snapshotOwnWindows(to: outDir.appendingPathComponent("sideray-transcript.png"))

@@ -88,11 +88,25 @@ enum Debrief {
     }
 
     /// Auto-debrief once a day after `HH:mm` (config), only while the user is around.
-    static func isDue(now: Date, at hhmm: String?, lastDay: String?, calendar: Calendar = .current) -> Bool {
-        guard let hhmm, let (h, m) = parse(hhmm) else { return false }
+    /// When today's debrief may be written, in minutes after midnight: from half an hour before the user's usual end
+    /// of work (learned, `UsageProfile.workEnd`), at the latest 90 minutes after it. Until there's enough history the
+    /// configured time is the start. nil = automatic debrief off.
+    static func window(fallback hhmm: String?, usage: UsageProfile) -> (from: Int, latest: Int)? {
+        guard let hhmm, let (h, m) = parse(hhmm) else { return nil }
+        let end = usage.workEnd.map { $0 < 5 * 60 ? 24 * 60 - 1 : $0 }   // after midnight → end of today
+        let from = end.map { $0 - 30 } ?? h * 60 + m
+        let latest = min(24 * 60 - 1, end.map { $0 + 90 } ?? from + 120)
+        return (from, max(from, latest))
+    }
+
+    /// Due once a day when the user winds down — inside the window, as soon as they've moved on to leisure for a while;
+    /// at the window's end regardless (for people who never do).
+    static func isDue(now: Date, window: (from: Int, latest: Int)?, windingDown: Bool, lastDay: String?,
+                      calendar: Calendar = .current) -> Bool {
+        guard let window, lastDay != DailyGoal.dayKey(now, calendar: calendar) else { return false }
         let c = calendar.dateComponents([.hour, .minute], from: now)
-        guard (c.hour! * 60 + c.minute!) >= h * 60 + m else { return false }
-        return lastDay != DailyGoal.dayKey(now, calendar: calendar)
+        let m = c.hour! * 60 + c.minute!
+        return m >= window.latest || (m >= window.from && windingDown)
     }
 
     static func parse(_ s: String) -> (Int, Int)? {

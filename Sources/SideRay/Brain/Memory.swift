@@ -64,6 +64,9 @@ struct MemoryOps: Equatable, Sendable {
     var add: [Add] = []
     var update: [Update] = []
     var remove: [String] = []
+    /// What the user said they mean to get done today (conversations only) — becomes today's goal if none is set,
+    /// so the morning question isn't the only way to have one. Not a memory: never stored in facts.
+    var todayGoal: String? = nil
 
     var isEmpty: Bool { add.isEmpty && update.isEmpty && remove.isEmpty }
     var summary: String { "+\(add.count) ~\(update.count) -\(remove.count)" }
@@ -247,6 +250,11 @@ enum MemoryExtractor {
     static func prompt(_ material: Material, existing: [MemoryFact], now: Date = Date()) -> String {
         let known = existing.isEmpty ? L10n.s("（暂无）", "(none)")
             : existing.map { "\($0.id) [\($0.kind.rawValue)] \($0.text)" }.joined(separator: "\n")
+        let isConversation: Bool = if case .conversation = material { true } else { false }
+        let goalLine = !isConversation ? "" : L10n.s(
+            "另外：如果用户在这段对话里明确说了今天要做完的一件事（“今天得把……弄完”“今天打算……”），把它写成一句话填进 todayGoal，否则填 null。\n",
+            "Also: if the user clearly said something they mean to get done today (\"I need to finish … today\", \"today I'm going to …\"), put it in todayGoal as one short sentence; otherwise null.\n")
+        let goalField = isConversation ? L10n.s(", \"todayGoal\": \"……或 null\"", ", \"todayGoal\": \"... or null\"") : ""
         if L10n.isEnglish {
             let what: String
             switch material {
@@ -269,8 +277,8 @@ enum MemoryExtractor {
             [Material]
             \(material.text)
 
-            Output a single JSON object only:
-            {"add": [{"kind": "plan", "text": "User ...", "until": "YYYY-MM-DD or null"}], "update": [{"id": "...", "text": "...", "until": null}], "remove": ["id"]}
+            \(goalLine)Output a single JSON object only:
+            {"add": [{"kind": "plan", "text": "User ...", "until": "YYYY-MM-DD or null"}], "update": [{"id": "...", "text": "...", "until": null}], "remove": ["id"]\(goalField)}
             """
         }
         let what: String
@@ -294,8 +302,8 @@ enum MemoryExtractor {
         [材料]
         \(material.text)
 
-        只输出一个 JSON 对象：
-        {"add": [{"kind": "plan", "text": "用户……", "until": "YYYY-MM-DD 或 null"}], "update": [{"id": "…", "text": "…", "until": null}], "remove": ["id"]}
+        \(goalLine)只输出一个 JSON 对象：
+        {"add": [{"kind": "plan", "text": "用户……", "until": "YYYY-MM-DD 或 null"}], "update": [{"id": "…", "text": "…", "until": null}], "remove": ["id"]\(goalField)}
         """
     }
 
@@ -320,6 +328,10 @@ enum MemoryExtractor {
             ops.update.append(.init(id: id, text: text, until: date(d["until"])))
         }
         ops.remove = (obj["remove"] as? [Any] ?? []).compactMap { $0 as? String }
+        if let g = (obj["todayGoal"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !g.isEmpty,
+           !["null", "无", "none"].contains(g.lowercased()) {
+            ops.todayGoal = String(g.prefix(120))
+        }
         return ops
     }
 
@@ -426,10 +438,10 @@ final class MemoryLearner {
     }
 
     /// Facts relevant to `query`, formatted for a prompt; nil when memory is off or empty.
-    func context(for query: String) -> String? {
+    func context(for query: String, limit: Int? = nil) -> String? {
         let cfg = configStore.config.memory
         guard cfg.enabled else { return nil }
-        return store.promptBlock(query: query, limit: cfg.factsInPrompt)
+        return store.promptBlock(query: query, limit: max(cfg.factsInPrompt, limit ?? 0))
     }
 
     @discardableResult
@@ -440,6 +452,7 @@ final class MemoryLearner {
         do {
             let ops = try await MemoryExtractor.run(material, existing: existing, config: cfg)
             if !ops.isEmpty { store.apply(ops, source: material.source, maxFacts: cfg.memory.maxFacts) }
+            if let goal = ops.todayGoal, !DailyGoalStore.writtenToday { DailyGoalStore.write(goal) }
             Metrics.log("memory_learn", ["source": material.source.rawValue, "ops": ops.summary, "facts": store.facts.count])
             return .success(ops)
         } catch {

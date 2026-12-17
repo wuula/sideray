@@ -12,6 +12,13 @@ final class PerceptionHub {
 
     private(set) var latestKeyframe: Keyframe?
     private(set) var privacy: PrivacyDecision = .allow
+    /// Work-vs-leisure and private-or-not per site/app, learned once each (shared with the Watcher).
+    let sites = LeisureLearner()
+    /// The user's daily rhythm and habits from the last week of the timeline (recomputed once a day).
+    private(set) var usage = UsageProfile.fallback
+    private var usageDay = ""
+    /// A site/app label just arrived (key, isLeisure).
+    var onSiteLearned: ((String, Bool) -> Void)?
     private(set) var lastSkipReason: String?
     /// For the Watcher (P3).
     var onKeyframe: ((Keyframe, ScreenContext) -> Void)?
@@ -42,6 +49,13 @@ final class PerceptionHub {
             Log.app.error("journal unavailable: \(String(describing: error), privacy: .public)")
         }
         context.onChange = { [weak self] ctx in self?.handleContext(ctx) }
+        sites.onLearned = { [weak self] key, leisure in
+            guard let self else { return }
+            // A site held back while it was being checked: decide again (and journal it properly this time).
+            if self.privacy == Self.checkingSite { self.lastTimelineKey = nil }
+            self.handleContext(self.context.current)
+            self.onSiteLearned?(key, leisure)
+        }
         observeSystem()
         startMaintenance()
     }
@@ -122,8 +136,27 @@ final class PerceptionHub {
 
     // MARK: Events
 
+    static let checkingSite = PrivacyDecision.block("checking site")
+
+    /// Rules first (excluded apps, private windows, the user's own list), then what was learned about the site:
+    /// a site learned to be private is never captured; one we haven't asked about yet is held back for the second
+    /// or two it takes to ask (host only), unless asking isn't possible right now.
+    private func privacyDecision(_ ctx: ScreenContext) -> PrivacyDecision {
+        let rules = PrivacyFilter.evaluate(ctx, config: config.privacy)
+        guard !rules.isBlocked, ctx.isBrowser,
+              let key = LeisureClassifier.learnKey(bundleID: ctx.bundleID, url: ctx.url), key.hasPrefix("site:") else { return rules }
+        switch sites.isSensitive(siteKey: key) {
+        case true?: return .block("sensitive site (learned) \(key.dropFirst(5))")
+        case false?: return rules
+        case nil:
+            guard shouldRun, sites.canAsk(key) else { return rules }
+            sites.learnIfNeeded(ctx, config: config)
+            return Self.checkingSite
+        }
+    }
+
     private func handleContext(_ ctx: ScreenContext) {
-        let decision = PrivacyFilter.evaluate(ctx, config: config.privacy)
+        let decision = privacyDecision(ctx)
         if decision != privacy {
             privacy = decision
             screen.setPrivacy(decision)
@@ -158,6 +191,19 @@ final class PerceptionHub {
         lastSkipReason = reason
         Metrics.log("frame_skipped", ["reason": "privacy: \(reason)"])
         onStatusChange?()
+    }
+
+    /// Recompute `usage` from the last week of the timeline, at most once per day.
+    func refreshUsage(force: Bool = false) async {
+        let day = DailyGoal.dayKey(Date())
+        guard force || day != usageDay, let journal else { return }
+        usageDay = day
+        let entries = await journal.recent(minutes: 7 * 1440, limit: 50_000)
+        let sites = self.sites
+        usage = UsageProfile.compute(entries) { sites.isLeisure(bundleID: $0.bundleID, url: $0.url) }
+        Metrics.log("usage_profile", ["days": usage.days, "night": UsageProfile.hhmm(usage.nightStart),
+                                      "morning": UsageProfile.hhmm(usage.morning),
+                                      "workEnd": usage.workEnd.map(UsageProfile.hhmm) ?? "-", "dev": usage.isDeveloper])
     }
 
     private static func displayID(at p: CGPoint) -> CGDirectDisplayID? {
@@ -197,7 +243,8 @@ final class PerceptionHub {
         }
     }
 
-    /// Journal pruning now and daily; also re-checks battery state (no cheap notification for AC↔battery).
+    /// Journal pruning now and daily; also re-checks battery state (no cheap notification for AC↔battery) and
+    /// relearns the daily rhythm once a day.
     private func startMaintenance() {
         maintenanceTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -206,6 +253,7 @@ final class PerceptionHub {
                 if let n = await self.journal?.prune(olderThanDays: days), n > 0 {
                     Log.app.info("journal pruned \(n) rows")
                 }
+                await self.refreshUsage()
                 try? await Task.sleep(for: .seconds(600))
                 await self.screen.update(settings: self.screenSettings(), preferredFrame: self.context.current.windowFrame)
             }

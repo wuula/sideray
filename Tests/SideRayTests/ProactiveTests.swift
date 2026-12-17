@@ -305,6 +305,13 @@ import Testing
         #expect(call(.errorText("boom"), privacy: true) == "privacy")             // never bypasses privacy
     }
 
+    @Test func tipsSkipTheCallIntervalButNotTheRest() {
+        #expect(call(.tip(.pause(app: "Xcode")), since: 2) == nil)
+        #expect(call(.tip(.stuck), inFlight: true) == "in flight")
+        #expect(call(.tip(.stuck), gate: false) == "gate closed")
+        #expect(call(.tip(.stuck), idle: 300) == "user idle")
+    }
+
     @Test func userMessageIncludesTriggerAndRecentRemarks() {
         let now = Date()
         let r = WatcherPolicy.RecentRemark(id: 1, line: "先别提交", topic: "提交", urgency: .medium,

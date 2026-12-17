@@ -137,7 +137,7 @@ import Testing
             EvalResult(caseID: "c", kind: kind, run: 1, outcome: o, firstPass: first, ms: ms, said: "")
         }
         let s = EvalSummary([
-            r(.watch, .pass, first: .fail(.falseAlarm, "x"), ms: 100),   // verifier rescued it
+            r(.watch, .pass, first: .fail(.falseAlarm, "x"), ms: 100),   // deep look / repeat guard rescued it
             r(.watch, .fail(.miss, ""), first: .fail(.miss, ""), ms: 300),
             r(.chat, .pass, first: .pass, ms: 200),
             r(.memory, .fail(.forbidden, ""), ms: 9000),                  // background: not in latency

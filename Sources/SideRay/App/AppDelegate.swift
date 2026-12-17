@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dock: DockedAvatarPanel!
     private var onboarding: OnboardingWindowController?
     private var settingsModel: SettingsModel?
+    /// Finds which field turns the watcher model's thinking off, whenever that model changes.
+    private var thinking: ThinkingAutoTuner!
     private var settings: SettingsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -31,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         Paths.ensureDirectories()
+        AvatarLibrary.migrateLegacy()
         installEditMenu()
         configStore = ConfigStore()
         L10n.apply(configStore.config.ui.language)
@@ -64,8 +67,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         perception.onWake = { [weak self] in self?.watcher.noteWake() }
         watcher.start()
         coordinator.conversation.registry.mcp = mcp
-        mcp.onChange = { [weak self] in self?.menuBar.refresh() }
-        mcp.apply(configStore.config.mcpServers)
+        mcp.onChange = { [weak self] in
+            guard let self else { return }
+            self.menuBar.refresh()
+            self.settingsModel?.mcpStatus = self.mcp.status
+            self.settingsModel?.mcpTools = self.mcp.toolNames
+            self.settingsModel?.mcpSearchTools = self.mcp.searchCandidates
+        }
+        mcp.apply(configStore.config.mcpServers, searchTool: configStore.config.web.searchTool)
         menuBar.onSettings = { [weak self] in self?.showSettings() }
         menuBar.shareStatus = { [weak self] in
             guard let self else { return (false, 0, 0) }
@@ -82,6 +91,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dock = DockedAvatarPanel(avatar: coordinator.avatar)
         dock.onClick = { [weak self] in self?.showChat() }
         dock.makeMenu = { [weak self] in self?.dockMenu() ?? NSMenu() }
+        dock.onDropFiles = { [weak self] urls in self?.addAvatar(urls) }
+        coordinator.caption.anchor = { [weak self] in self?.dock.anchor }
+        coordinator.inputBar.anchor = { [weak self] in self?.dock.anchor }
+        coordinator.caption.avoid = { [weak self] in self?.coordinator.inputBar.dockedFrame }
+        dock.onMove = { [weak self] in self?.coordinator.reanchorBubbles() }
         coordinator.avatar.sleeping = state.paused
         applyAvatar(configStore.config)
         coordinator.thread.onChange = { [weak self] in
@@ -93,18 +107,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBar.refresh()
         watcher.externalContext = { [weak self] in await self?.mcp.contextText() }
         memory.journal = { [weak self] in self?.perception.journal }
-        watcher.memoryContext = { [weak self] q in self?.memory.context(for: q) }
+        watcher.memoryContext = { [weak self] q, limit in self?.memory.context(for: q, limit: limit) }
+        watcher.threadContext = { [weak self] in
+            self?.coordinator.thread.contextSummary(maxAge: CompanionContext.threadAge, limit: CompanionContext.threadLimit,
+                                                    include: ChatThreadLogic.isConversation)
+        }
         coordinator.conversation.memoryContext = { [weak self] q in self?.memory.context(for: q) }
         coordinator.conversation.onSessionEnd = { [weak self] turns in self?.memory.conversationEnded(turns) }
 
         registerHotkeys(configStore.config)
+        thinking = ThinkingAutoTuner(store: configStore)
+        thinking.onStatus = { [weak self] text in self?.settingsModel?.thinkingStatus = text }
+        thinking.check()
         configStore.onChange { [weak self] cfg in
             L10n.apply(cfg.ui.language)
+            self?.thinking.check()
             self?.registerHotkeys(cfg)
             self?.perception.apply(config: cfg)
             self?.coordinator.applyConfig(cfg)
             self?.watcher.apply(config: cfg)
-            self?.mcp.apply(cfg.mcpServers)
+            self?.mcp.apply(cfg.mcpServers, searchTool: cfg.web.searchTool)
             self?.menuBar.refresh()
             self?.dock.refreshTooltip()
             self?.settings?.refreshTitle()
@@ -168,7 +190,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if let mood = ProcessInfo.processInfo.environment["SIDERAY_SELFTEST_AVATAR"] {
-            // Docked figure only: idle | sleeping | listening | thinking | speaking | sharing | unread.
+            // Docked figure only: idle | sleeping | listening | thinking | speaking | sharing | unread,
+            // or a pointer reaction: hover | pressed | dragging | petted | peek (asleep + hovered).
             let out = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SIDERAY_SELFTEST_OUT"] ?? "/tmp")
             Task {
                 self.dock.setVisible(true)
@@ -179,7 +202,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case "speaking": self.coordinator.avatar.mood = .speaking
                 case "sharing": self.coordinator.avatar.mood = .sharing
                 case "unread": self.dock.setUnread(3)
-                default: break
+                case "peek": self.coordinator.avatar.sleeping = true; self.dock.holdForSelfTest("hover")
+                default: self.dock.holdForSelfTest(mood)
                 }
                 try? await Task.sleep(for: .seconds(1.5))
                 await SelfTest.snapshotOwnWindows(to: out.appendingPathComponent("avatar-\(mood).png"), onlyDock: true)
@@ -215,6 +239,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        if let reply = ProcessInfo.processInfo.environment["SIDERAY_SELFTEST_INPUT"] {
+            // Typed-chat bubble with a canned exchange (no model call) + a caption flash on top, to check where both go.
+            let out = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SIDERAY_SELFTEST_OUT"] ?? "/tmp")
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                let bar = self.coordinator.inputBar
+                bar.show()
+                bar.beginReply(question: "这个正则为什么这么慢")
+                bar.finishReply(reply)
+                self.coordinator.caption.show(L10n.s("▶︎ 3s 后：替换文件里的正则（Esc 取消）", "▶︎ In 3s: replace the regex (Esc to cancel)"))
+                try? await Task.sleep(for: .seconds(1.5))
+                await SelfTest.snapshotOwnWindows(to: out.appendingPathComponent("input.png"))
+                if bar.toggleLastDetails() {   // a reply with `---` details: also shoot it expanded
+                    try? await Task.sleep(for: .seconds(0.5))
+                    await SelfTest.snapshotOwnWindows(to: out.appendingPathComponent("input-details.png"))
+                }
+                exit(0)
+            }
+            return
+        }
         if ProcessInfo.processInfo.environment["SIDERAY_SELFTEST_SHARES"] != nil {
             let out = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SIDERAY_SELFTEST_OUT"] ?? "/tmp")
             Task {
@@ -237,18 +281,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Her figure
 
-    private var loadedSkin: Bool?
+    private var loadedSkin: String?
 
     /// Load (or drop) the custom look and show / hide the docked figure.
     func applyAvatar(_ cfg: SideRayConfig, reloadSkin: Bool = false) {
-        if reloadSkin || loadedSkin != cfg.ui.customAvatar {
-            loadedSkin = cfg.ui.customAvatar
-            let skin = cfg.ui.customAvatar ? AvatarSkin.load(from: Paths.avatarDir) : nil
-            if cfg.ui.customAvatar && skin == nil { Log.app.error("custom avatar: no usable image in \(Paths.avatarDir.path, privacy: .public)") }
+        if reloadSkin || loadedSkin != cfg.ui.avatar {
+            loadedSkin = cfg.ui.avatar
+            let name = cfg.ui.avatar
+            let skin = name.isEmpty ? nil : AvatarSkin.load(from: AvatarLibrary.dir(name))
+            if !name.isEmpty && skin == nil { Log.app.error("avatar \(name, privacy: .public): no usable image") }
             coordinator.avatar.skin = skin
             if dock.isVisible { dock.layout() }
+            dock.refreshIdleMotion()
         }
+        dock.idleMotion = cfg.ui.avatarIdleMotion
         dock.setVisible(cfg.ui.showAvatar)
+    }
+
+    /// Wear look `name` ("" = built-in). Goes through config.json so settings and hot reload stay in sync.
+    func selectAvatar(_ name: String) {
+        var cfg = configStore.config
+        guard cfg.ui.avatar != name else { return }
+        cfg.ui.avatar = name
+        try? configStore.save(cfg)
+    }
+
+    /// Pictures / a folder picked or dropped on her → a new look in the library, worn right away.
+    func addAvatar(_ urls: [URL]) {
+        do {
+            let name = try AvatarLibrary.add(urls)
+            selectAvatar(name)
+            settingsModel?.refreshAvatars()
+            coordinator.flash(L10n.s("换上了「\(name)」", "Now wearing “\(name)”"))
+        } catch {
+            coordinator.flash(error.localizedDescription)
+        }
+    }
+
+    private func avatarMenu() -> NSMenu {
+        let menu = NSMenu()
+        let current = configStore.config.ui.avatar
+        for name in [""] + AvatarLibrary.names() {
+            let it = item(name.isEmpty ? L10n.s("内置形象", "Built-in") : name) { [weak self] in self?.selectAvatar(name) }
+            it.state = name == current ? .on : .off
+            if !name.isEmpty, let thumb = AvatarLibrary.thumbnail(name, pixels: 36) {
+                thumb.size = NSSize(width: 18, height: 18)
+                it.image = thumb
+            }
+            menu.addItem(it)
+        }
+        menu.addItem(.separator())
+        let motion = item(L10n.s("平时偶尔动一下", "Move a Little When Idle")) { [weak self] in
+            guard let self else { return }
+            var cfg = self.configStore.config
+            cfg.ui.avatarIdleMotion.toggle()
+            try? self.configStore.save(cfg)
+        }
+        motion.state = configStore.config.ui.avatarIdleMotion ? .on : .off
+        menu.addItem(motion)
+        menu.addItem(.separator())
+        menu.addItem(item(L10n.s("添加形象…（也可以把图片拖到她身上）", "Add Avatar… (or drop pictures on her)")) { [weak self] in
+            if let urls = AvatarLibrary.pick() { self?.addAvatar(urls) }
+        })
+        menu.addItem(item(L10n.s("管理形象…", "Manage Avatars…")) { [weak self] in
+            self?.showSettings()
+            self?.settingsModel?.tab = 0
+        })
+        return menu
     }
 
     private func dockMenu() -> NSMenu {
@@ -260,7 +359,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(item(L10n.s("打字问她…", "Ask her by typing…")) { [weak self] in self?.coordinator.toggleInputBar() })
         menu.addItem(item(state.paused ? L10n.s("恢复观察", "Resume Watching") : L10n.s("暂停观察", "Pause Watching")) { [weak self] in self?.state.togglePause() })
         menu.addItem(.separator())
-        menu.addItem(item(L10n.s("换个形象…", "Change Avatar…")) { [weak self] in self?.showSettings() })
+        let looks = NSMenuItem(title: L10n.s("换个形象", "Change Avatar"), action: nil, keyEquivalent: "")
+        looks.submenu = avatarMenu()
+        menu.addItem(looks)
         menu.addItem(item(L10n.s("先藏起来（设置里可以再打开）", "Hide for now (re-enable in Settings)")) { [weak self] in
             guard let self else { return }
             var cfg = self.configStore.config
@@ -307,8 +408,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let model = settingsModel ?? SettingsModel(store: configStore, state: state)
             settingsModel = model
             model.previewVoice = { [weak self] in self?.coordinator.previewVoice() }
+            model.mcpStatus = mcp.status
+            model.mcpTools = mcp.toolNames
+            model.mcpSearchTools = mcp.searchCandidates
+            model.mcp = mcp
+            model.reconnectMCP = { [weak self] name in self?.mcp.reconnect(name) }
             model.latestFrame = { [weak self] in self?.coordinator.latestFrameJPEG() }
             model.memory = memory.store
+            model.usage = { [weak self] in self?.perception.usage ?? .fallback }
+            model.retuneThinking = { [weak self] in self?.thinking.check(force: true) }
             model.avatar = coordinator.avatar
             model.reloadAvatar = { [weak self] in
                 guard let self else { return }

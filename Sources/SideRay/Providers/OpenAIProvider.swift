@@ -89,6 +89,7 @@ struct ResponsesDecoder: StreamDecoder, Sendable {
                     usage.inputTokens = u["input_tokens"] as? Int ?? 0
                     usage.outputTokens = u["output_tokens"] as? Int ?? 0
                     usage.cacheReadTokens = (u["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
+                    usage.reasoningTokens = (u["output_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int
                 }
                 stopReason = type == "response.incomplete"
                     ? ((resp["incomplete_details"] as? [String: Any])?["reason"] as? String ?? "incomplete")

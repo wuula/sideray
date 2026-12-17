@@ -226,6 +226,8 @@ struct WatcherDecision: Equatable, Sendable {
     /// Small talk only: a picture to go with the line (web photo query, or a drawing prompt).
     var image: ChatImageKind = .none
     var imageQuery: String = ""
+    /// Tips only: how much this suggestion is worth, 1–5 (the tip gate's bar moves with the user's reactions).
+    var value: Int = 0
 
     static func silent(prevHandled: Handled = .unclear, seen: String = "") -> WatcherDecision {
         WatcherDecision(speak: false, urgency: .low, line: "", topic: L10n.s("其他", "other"), reason: "", needsDeepLook: false,
@@ -253,6 +255,21 @@ struct WatcherDecision: Equatable, Sendable {
        "sameAs":{"type":"integer"},
        "image":{"type":"string","enum":["none","web","generate"]},
        "imageQuery":{"type":"string"},
+       "reason":{"type":"string"},
+       "line":{"type":"string"}}}
+    """#
+
+    /// Tip variant (technical suggestions): `value` before `line` (the stream parser stops at `line`).
+    static let tipSchemaJSON = #"""
+    {"type":"object","additionalProperties":false,
+     "required":["seen","speak","needsDeepLook","value","topic","sameAs","reason","line"],
+     "properties":{
+       "seen":{"type":"string"},
+       "speak":{"type":"boolean"},
+       "needsDeepLook":{"type":"boolean"},
+       "value":{"type":"integer","minimum":0,"maximum":5},
+       "topic":{"type":"string"},
+       "sameAs":{"type":"integer"},
        "reason":{"type":"string"},
        "line":{"type":"string"}}}
     """#
@@ -293,7 +310,8 @@ struct WatcherDecision: Equatable, Sendable {
             line: line, topic: str("topic").isEmpty ? L10n.s("其他", "other") : str("topic"),
             reason: str("reason"), needsDeepLook: bool("needsDeepLook"),
             sameAs: max(0, sameAs), prevHandled: handled, seen: str("seen"),
-            image: ChatImageKind(rawValue: str("image").lowercased()) ?? .none, imageQuery: str("imageQuery"))
+            image: ChatImageKind(rawValue: str("image").lowercased()) ?? .none, imageQuery: str("imageQuery"),
+            value: min(5, max(0, (obj["value"] as? Int) ?? Int(str("value")) ?? 0)))
     }
 }
 
@@ -346,7 +364,8 @@ struct WatcherStreamParser {
                                        reason: Self.string("reason", in: text) ?? "", needsDeepLook: deep,
                                        sameAs: Self.int("sameAs", in: text) ?? 0, prevHandled: prevHandled, seen: seen,
                                        image: Self.string("image", in: text).flatMap { ChatImageKind(rawValue: $0.lowercased()) } ?? .none,
-                                       imageQuery: Self.string("imageQuery", in: text)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""))
+                                       imageQuery: Self.string("imageQuery", in: text)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                                       value: min(5, max(0, Self.int("value", in: text) ?? 0))))
     }
 }
 
@@ -359,10 +378,47 @@ enum DailyGoal {
         return calendar.isDate(m, inSameDayAs: now)
     }
 
-    /// Ask after 5:00, once per day, only if today's goal isn't written yet.
-    static func shouldAsk(now: Date, lastAskedDay: String?, goalWrittenToday: Bool, calendar: Calendar = .current) -> Bool {
+    /// Mornings in a row without an answer before she stops asking every day.
+    static let giveUpAfter = 3
+    /// Once given up, ask again at most this often (in case things changed).
+    static let retryDays = 7
+
+    /// Ask after 5:00, once per day, only if today's goal isn't written yet — and stop pestering someone who keeps not
+    /// answering: after `giveUpAfter` unanswered mornings, only once every `retryDays` until they answer again (or a
+    /// goal turns up some other way, e.g. said in a chat). No setting.
+    static func shouldAsk(now: Date, lastAskedDay: String?, goalWrittenToday: Bool, unanswered: Int = 0,
+                          calendar: Calendar = .current) -> Bool {
         guard !goalWrittenToday, calendar.component(.hour, from: now) >= 5 else { return false }
-        return lastAskedDay != dayKey(now, calendar: calendar)
+        guard lastAskedDay != dayKey(now, calendar: calendar) else { return false }
+        if unanswered >= giveUpAfter, let last = lastAskedDay.flatMap({ date($0, calendar: calendar) }),
+           let days = calendar.dateComponents([.day], from: last, to: calendar.startOfDay(for: now)).day, days < retryDays {
+            return false
+        }
+        return true
+    }
+
+    /// The unanswered streak after the last question (`lastAskedDay`) has had its day: answered = a goal was written that
+    /// day; a goal written later (from a chat) also resets it. `checkedDay` makes it count each question once.
+    static func unanswered(current: Int, lastAskedDay: String?, checkedDay: String?, goalDay: String?) -> (count: Int, checked: String?) {
+        var n = current
+        var checked = checkedDay
+        if let asked = lastAskedDay, checkedDay != asked {
+            n = goalDay == asked ? 0 : n + 1
+            checked = asked
+        }
+        if let g = goalDay, let asked = lastAskedDay, g > asked { n = 0 }
+        return (n, checked)
+    }
+
+    /// Day the file was last written ("yyyy-MM-dd"), nil if missing.
+    static func modifiedDay(_ url: URL, calendar: Calendar = .current) -> String? {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date).map { dayKey($0, calendar: calendar) }
+    }
+
+    static func date(_ key: String, calendar: Calendar = .current) -> Date? {
+        let p = key.split(separator: "-").compactMap { Int($0) }
+        guard p.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: p[0], month: p[1], day: p[2]))
     }
 
     static func dayKey(_ d: Date, calendar: Calendar = .current) -> String {

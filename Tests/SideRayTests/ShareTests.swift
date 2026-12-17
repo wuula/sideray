@@ -152,7 +152,7 @@ private func cal() -> Calendar {
         var b = gate { $0.shareGapHours = 0; $0.sharesPerDay = 1 }
         b.recordDelivered(at: t0)
         #expect(b.evaluate(now: t0.addingTimeInterval(60), calendar: cal()) == .block("daily share budget"))
-        #expect(gate().evaluate(now: t0.addingTimeInterval(8 * 3600), calendar: cal()) == .block("quiet hours"))  // 00:00
+        #expect(gate().evaluate(now: t0.addingTimeInterval(8 * 3600), calendar: cal()) == .allow)  // 00:00: shares are silent, no quiet hours
     }
 }
 
@@ -163,7 +163,6 @@ private func cal() -> Calendar {
         c.memory.enabled = enabled
         c.watcher.companion.enabled = enabled
         c.watcher.companion.sharesEnabled = enabled
-        c.watcher.companion.quietStart = nil
         try store.save(c)
         return ShareCenter(configStore: store, memory: MemoryStore(dir: dir), url: dir.appendingPathComponent("shares.json"))
     }

@@ -121,6 +121,7 @@ struct ChatCompletionsDecoder: StreamDecoder, Sendable {
             usage.outputTokens = u["completion_tokens"] as? Int ?? usage.outputTokens
             let cached = (u["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int
             usage.cacheReadTokens = cached ?? u["prompt_cache_hit_tokens"] as? Int ?? u["cache_read_input_tokens"] as? Int ?? usage.cacheReadTokens
+            if let r = (u["completion_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int { usage.reasoningTokens = r }
         }
         var out: [LLMEvent] = []
         for choice in obj["choices"] as? [[String: Any]] ?? [] {

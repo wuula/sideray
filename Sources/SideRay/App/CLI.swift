@@ -57,6 +57,62 @@ enum CLI {
         }
     }
 
+    /// `--web-search`: one search through whatever's configured (free Exa or `roles.search`).
+    static func webSearch(_ q: String) async -> Int32 {
+        let config = ConfigStore().config
+        L10n.apply(config.ui.language)
+        let hub = MCPHub()
+        hub.apply(config.mcpServers, searchTool: config.web.searchTool)
+        let t0 = Date()
+        do {
+            let text = try await WebSearch.search(q, config: config, mcp: hub)
+            print(text)
+            log("✓ \(WebSearch.source(config)) · \(text.count) chars · \(Int(Date().timeIntervalSince(t0) * 1000))ms")
+            return 0
+        } catch {
+            log("✗ \(error)")
+            return 1
+        }
+    }
+
+    /// `--fetch-page`: the text `fetch_page` would hand the model.
+    static func fetchPage(_ url: String) async -> Int32 {
+        let config = ConfigStore().config
+        let t0 = Date()
+        do {
+            let text = try await WebPage.read(url, maxChars: config.actions.maxOutputChars)
+            print(text)
+            log("✓ \(text.count) chars · \(Int(Date().timeIntervalSince(t0) * 1000))ms")
+            return 0
+        } catch {
+            log("✗ \(error)")
+            return 1
+        }
+    }
+
+    /// `--mcp`: connect every configured MCP server, print its status and tools.
+    static func mcp() async -> Int32 {
+        let config = ConfigStore().config
+        if config.mcpServers.isEmpty { log("no mcpServers in config"); return 0 }
+        var failed = false
+        for name in config.mcpServers.keys.sorted() {
+            guard let c = config.mcpServers[name], c.disabled != true else { print("\(name): disabled"); continue }
+            let t0 = Date()
+            do {
+                let client = try MCPClient.make(name: name, config: c)
+                try await client.connect()
+                let tools = await client.tools
+                print("\(name): \(tools.count) tools in \(Int(Date().timeIntervalSince(t0) * 1000))ms")
+                for t in tools { print("  \(t.name)\(t.readOnly ? " [read-only]" : "")\(t.destructive ? " [destructive]" : "")") }
+                await client.close()
+            } catch {
+                print("\(name): ✗ \(error)")
+                failed = true
+            }
+        }
+        return failed ? 1 : 0
+    }
+
     /// Headless action loop: safe steps run; normal steps run only with `--yes`; high-risk steps are
     /// always refused (no human here to confirm).
     static func act(_ instruction: String, autoApproveNormal: Bool) async -> Int32 {
@@ -65,12 +121,21 @@ enum CLI {
         L10n.apply(config.ui.language)
         guard let r = try? ProviderFactory.resolve(.chat, config: config) else { log("chat role unresolved"); return 1 }
         let registry = ToolRegistry()
-        let req = LLMRequest(model: r.model, system: Persona.system() + ToolRegistry.guidance,
-                             messages: [.user(instruction)], tools: registry.specs(), maxTokens: 8192, effort: r.effort)
+        let hub = MCPHub()
+        hub.apply(config.mcpServers, searchTool: config.web.searchTool)
+        registry.mcp = hub
+        let web = config.web.enabled
+        let req = LLMRequest(model: r.model, system: Persona.system() + ToolRegistry.guidance(actions: true, web: web),
+                             messages: [.user(instruction)], tools: registry.specs(actions: true, web: web),
+                             maxTokens: 8192, effort: r.effort)
+        let ctx = ToolContext(config: config.actions)
+        ctx.appConfig = config
+        ctx.mcp = hub
+        ctx.mcpTools = registry.offeredMCP(actions: true)
         let t0 = Date()
         do {
             let out = try await ToolLoop.run(
-                provider: r.provider, request: req, registry: registry, context: ToolContext(config: config.actions),
+                provider: r.provider, request: req, registry: registry, context: ctx,
                 maxIterations: config.actions.maxToolIterations,
                 callbacks: .init(onTool: { log("  \($0)") }, approve: { risk, summary in
                     let ok = risk == .normal && autoApproveNormal
@@ -220,6 +285,22 @@ enum CLI {
         return 0
     }
 
+    /// Ask the work/leisure (and, for sites, private-or-not) question for one site (URL) or app (bundle id) — what
+    /// LeisureLearner would learn.
+    static func leisureProbe(_ target: String) async -> Int32 {
+        let isURL = target.contains("://")
+        let bundle = isURL ? "com.google.Chrome" : target
+        let url = isURL ? target : nil
+        if LeisureClassifier.isLeisure(bundleID: bundle, url: url) { print("built-in: leisure"); return 0 }
+        guard let key = LeisureClassifier.learnKey(bundleID: bundle, url: url) else { log("✗ nothing to classify"); return 1 }
+        let t0 = Date()
+        let label = await LeisureLearner.ask(LeisureClassifier.learnPrompt(key: key, appName: bundle),
+                                             config: ConfigStore().config)
+        let sens = label?.sensitive.map { $0 ? ", sensitive" : ", not sensitive" } ?? ""
+        print("\(key) → \(label.map { $0.leisure ? "leisure" : "work" } ?? "failed")\(sens) (\(Int(Date().timeIntervalSince(t0) * 1000))ms)")
+        return label == nil ? 1 : 0
+    }
+
     /// Wikimedia Commons search → download → vision check, like a small-talk picture.
     static func commons(_ query: String) async -> Int32 {
         Paths.ensureDirectories()
@@ -273,34 +354,52 @@ enum CLI {
         let journal = try? Journal(url: Paths.journal)
         let entries = await journal?.recent(minutes: 30) ?? []
         var context = Prompting.contextBlock(ctx, journal: entries, privacy: privacy, hasImage: shot != nil)
-        if trigger.isChat {   // same memory lookup as the app (ignores memory.enabled: diagnostics)
-            let query = ([ctx.appName, ctx.windowTitle ?? "", ctx.url ?? ""] + entries.suffix(10).compactMap(\.title)).joined(separator: " ")
-            if let m = MemoryStore().promptBlock(query: query, limit: config.memory.factsInPrompt) {
+        if trigger.isChat || trigger.isTip {   // same extra context as the app (ignores memory.enabled: diagnostics)
+            let query = CompanionContext.memoryQuery(ctx, journal: entries)
+            if let m = MemoryStore().promptBlock(query: query, limit: max(config.memory.factsInPrompt, CompanionContext.memoryFacts)) {
                 context += "\n\n" + m
                 print(m)
+            }
+            if let t = CompanionContext.today(await CompanionContext.todayEntries(journal)) {
+                context += "\n\n" + t
+                print(t.prefix(600) + (t.count > 600 ? "…" : ""))
+            }
+            if trigger.isChat, let h = ChatThreadStore().contextSummary(maxAge: CompanionContext.threadAge, limit: CompanionContext.threadLimit,
+                                                                         include: ChatThreadLogic.isConversation) {
+                context += "\n\n" + h
+                print(h)
+            }
+            if trigger.isChat, let days = CompanionContext.calendar(Date()) {
+                context += "\n\n" + days
+                print(days)
             }
         }
         let remarks = prev.map { [WatcherPolicy.RecentRemark(id: nil, line: $0, topic: "模拟", urgency: .medium,
                                                               reaction: Reaction.ignored.rawValue,
                                                               at: Date().addingTimeInterval(-120))] } ?? []
-        let user = WatcherPolicy.userMessage(trigger: trigger, context: context, recentRemarks: remarks, pending: remarks.last)
+        let user = WatcherPolicy.userMessage(trigger: trigger, context: context, recentRemarks: remarks,
+                                             pending: trigger.isChat || trigger.isTip ? nil : remarks.last)
         do {
             let r = try ProviderFactory.resolve(.watcher, config: config)
             let t0 = Date()
             // Diagnostics: pictures allowed (web always; drawing when roles.image is configured).
             let images = (true, config.roles.image?.isOn ?? false)
-            let instructions = trigger.isChat ? Persona.companionInstructions(images: images) : Persona.watcherInstructions()
+            let instructions = trigger.isChat ? Persona.companionInstructions(images: images)
+                : trigger.isTip ? Persona.tipInstructions() : Persona.watcherInstructions()
             let d = try await Watcher.ask(r, system: Persona.system() + "\n\n" + instructions,
                                           user: user, image: shot?.data, maxTokens: config.watcher.maxTokens,
-                                          schema: trigger.isChat ? WatcherDecision.companionSchemaJSON : WatcherDecision.schemaJSON)
+                                          schema: trigger.isChat ? WatcherDecision.companionSchemaJSON
+                                              : trigger.isTip ? WatcherDecision.tipSchemaJSON : WatcherDecision.schemaJSON)
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             guard let d else { log("✗ unparsable decision (\(ms)ms)"); return 1 }
             var companion = config.watcher.companion
             companion.enabled = true   // diagnostics: show the gate as if friend mode were on
             let gate = trigger.isChat
                 ? CompanionGate(config: companion).evaluate(situation: .init(), lastAnyRemark: nil)
+                : trigger.isTip ? TipGate().evaluate(value: d.value, topic: d.topic, situation: .init(), lastAnyRemark: nil)
                 : InterruptGate(config: config.interrupt).evaluate(urgency: d.urgency, topic: d.topic, situation: .init())
             print("trigger=\(trigger.name) model=\(r.model) \(ms)ms")
+            if trigger.isTip { print("value=\(d.value) (fresh bar \(TipGate().requiredValue()))") }
             print("speak=\(d.speak) urgency=\(d.urgency.rawValue) topic=\(d.topic) deep=\(d.needsDeepLook) sameAs=\(d.sameAs) prevHandled=\(d.prevHandled.rawValue)")
             if let why = WatcherPolicy.repeatBlock(d, listed: remarks, all: remarks, sameThingWindow: config.interrupt.sameThingSeconds,
                                                    topicWindow: config.interrupt.repeatTopicSeconds), d.speak {
@@ -315,18 +414,6 @@ enum CLI {
             }
             print("seen: \(d.seen)")
             print("reason: \(d.reason)")
-            if d.speak, WatcherPolicy.shouldVerify(trigger, hasImage: shot != nil, urgency: d.urgency),
-               let v = try? ProviderFactory.resolve(.verifier, config: config) {
-                let t1 = Date()
-                let second = await Watcher.ask(within: config.watcher.verifyTimeoutSeconds, v,
-                                               system: Persona.system() + "\n\n" + Persona.watcherInstructions(),
-                                               user: WatcherPolicy.verifyMessage(user: user, candidate: d),
-                                               image: shot?.data, maxTokens: 4096)
-                let out = WatcherPolicy.applyVerification(first: d, second: second)
-                print("verify (\(v.model), \(Int(Date().timeIntervalSince(t1) * 1000))ms): \(out.label)")
-                if case .kept(let k) = out { print("  final line: \(k.line) [\(k.urgency.rawValue)]") }
-                print("  \(out.logReason)")
-            }
             print("gate (fresh state): \(gate)")
             return 0
         } catch {
@@ -347,10 +434,11 @@ enum CLI {
         guard let r = try? ProviderFactory.resolve(.watcher, config: config) else { log("watcher role unresolved"); return 1 }
         let system = Persona.system() + "\n\n" + Persona.watcherInstructions()
         let chatSystem = Persona.system() + "\n\n" + Persona.companionInstructions()
+        let tipSystem = Persona.system() + "\n\n" + Persona.tipInstructions()
         var agree = 0, flippedOn = 0, flippedOff = 0, failed = 0
         for rec in records {
             let user = rec.context + "\n\n（回放：当时的截图不可用，只根据文字判断。）"
-            let sys = WatchTrigger.isChatName(rec.trigger) ? chatSystem : system
+            let sys = WatchTrigger.isChatName(rec.trigger) ? chatSystem : WatchTrigger.isTipName(rec.trigger) ? tipSystem : system
             guard let d = try? await Watcher.ask(r, system: sys, user: user, image: nil, maxTokens: config.watcher.maxTokens) else {
                 failed += 1; continue
             }

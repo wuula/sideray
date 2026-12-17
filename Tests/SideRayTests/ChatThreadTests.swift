@@ -78,3 +78,30 @@ private func msg(_ from: ChatMessage.From, _ text: String, ago: TimeInterval, ki
         #expect(s.messages.count == ChatThreadStore.keepInMemory && s.messages.first?.text == "q5")
     }
 }
+
+@Suite struct ChatThreadCompanionTests {
+    private func m(_ from: ChatMessage.From, _ source: ChatMessage.Source, _ text: String, _ ts: Date) -> ChatMessage {
+        .init(id: UUID().uuidString, ts: ts, from: from, kind: .text, source: source, text: text)
+    }
+
+    @Test func smallTalkSeesTheConversationNotReminders() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let ms = [m(.her, .remark, "密钥明文打出来了", now.addingTimeInterval(-600)),
+                  m(.her, .chat, "黄山的票订好了吗？", now.addingTimeInterval(-500)),
+                  m(.me, .question, "订好了，周六走", now.addingTimeInterval(-400)),
+                  m(.her, .goal, "早。今天最重要的一件事是？", now.addingTimeInterval(-300)),
+                  m(.her, .debrief, "今日小结", now.addingTimeInterval(-200))]
+        let s = ChatThreadLogic.contextSummary(ms, now: now, include: ChatThreadLogic.isConversation)!
+        #expect(s.contains("黄山") && s.contains("周六走"))
+        #expect(!s.contains("密钥") && !s.contains("最重要") && !s.contains("小结"))
+    }
+
+    @Test func olderMessagesCarryTheDay() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 15))!
+        #expect(!ChatThreadLogic.stamp(now.addingTimeInterval(-3600), now: now, calendar: cal).contains("-"))
+        #expect(ChatThreadLogic.stamp(now.addingTimeInterval(-86400), now: now, calendar: cal).hasPrefix(L10n.s("昨天", "Yesterday")))
+        #expect(ChatThreadLogic.stamp(now.addingTimeInterval(-3 * 86400), now: now, calendar: cal).hasPrefix("12-13"))
+    }
+}

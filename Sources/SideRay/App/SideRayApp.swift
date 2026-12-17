@@ -18,11 +18,12 @@ enum SideRayMain {
     ///   SideRay --ask "…" [--screen] [--role watcher]   one-shot question, streamed to stdout
     ///   SideRay --share-curate | --share-preview <url>   P8 share pipeline diagnostics
     ///   SideRay --commons <english query> | --image-gen <prompt>   small-talk picture diagnostics
+    ///   SideRay --leisure-probe <url|bundle id>   work-vs-leisure (+ private site?) label the learner would store
     ///   SideRay --memory list|recall <q>|learn-text <text>|learn-day [date]   long-term memory diagnostics
     ///   SideRay --watch-once heartbeat|keyframe|chat[:back|break|ambient]|error:<text>|send:<text>   one proactive decision
     ///   SideRay --act "…" [--yes]   headless tool loop (normal steps need --yes; high-risk always refused)
     ///   SideRay --replay <N>   re-run the last N logged decisions with the current prompt/model
-    ///   SideRay --eval [dir] [--model p:m[,p2:m2]] [--only id|tag] [--repeat N] [--jobs N] [--no-verify] [--with-my-prompts] [--json out] [-v]
+    ///   SideRay --eval [dir] [--model p:m[,p2:m2]] [--only id|tag] [--repeat N] [--jobs N] [--with-my-prompts] [--json out] [-v]
     ///                          fixed regression suite (evals/cases) scored per model
     private static func handleCommandLine() -> Bool {
         let args = CommandLine.arguments
@@ -83,6 +84,10 @@ enum SideRayMain {
             Task { @MainActor in exit(await CLI.shareCurate()) }
             RunLoop.main.run()
         }
+        if let t = value(after: "--leisure-probe") {
+            Task { @MainActor in exit(await CLI.leisureProbe(t)) }
+            RunLoop.main.run()
+        }
         if let q = value(after: "--commons") {
             Task { @MainActor in exit(await CLI.commons(q)) }
             RunLoop.main.run()
@@ -107,6 +112,18 @@ enum SideRayMain {
         }
         if let n = value(after: "--replay") {
             Task { @MainActor in exit(await CLI.replay(limit: Int(n) ?? 50)) }
+            RunLoop.main.run()
+        }
+        if let q = value(after: "--web-search") {
+            Task { @MainActor in exit(await CLI.webSearch(q)) }
+            RunLoop.main.run()
+        }
+        if let u = value(after: "--fetch-page") {
+            Task { @MainActor in exit(await CLI.fetchPage(u)) }
+            RunLoop.main.run()
+        }
+        if args.contains("--mcp") {
+            Task { @MainActor in exit(await CLI.mcp()) }
             RunLoop.main.run()
         }
         if let q = value(after: "--ask") {

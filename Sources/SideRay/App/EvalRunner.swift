@@ -3,8 +3,8 @@ import Foundation
 import ImageIO
 
 /// `SideRay --eval [dir]`: runs the fixed case suite (see Brain/Eval.swift) against one or more models.
-/// Each watch/chat case goes through the same pipeline as the app — fast model → deep look → repeat guard →
-/// verifier — with prompts built from a per-case memory dir, so results don't depend on the user's own notes
+/// Each watch/chat case goes through the same pipeline as the app — fast model → deep look → repeat guard —
+/// with prompts built from a per-case memory dir, so results don't depend on the user's own notes
 /// unless `--with-my-prompts` is given.
 @MainActor
 enum EvalRunner {
@@ -15,7 +15,6 @@ enum EvalRunner {
         var jobs = 4
         /// "provider:model" (or just "provider"); empty = the configured roles.
         var models: [String] = []
-        var verify = true
         var myPrompts = false
         var jsonOut: String?
         var verbose = false
@@ -33,7 +32,6 @@ enum EvalRunner {
             o.repeatCount = max(1, Int(value("--repeat") ?? "") ?? 1)
             o.jobs = max(1, Int(value("--jobs") ?? "") ?? 4)
             o.models = (value("--model") ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            o.verify = !args.contains("--no-verify")
             o.myPrompts = args.contains("--with-my-prompts")
             o.jsonOut = value("--json")
             o.verbose = args.contains("-v") || args.contains("--verbose")
@@ -108,7 +106,6 @@ enum EvalRunner {
         }
         c.roles.watcher.fallbacks = nil
         c.roles.chat.fallbacks = nil
-        c.roles.verifier?.fallbacks = nil
         return c
     }
 
@@ -141,9 +138,7 @@ enum EvalRunner {
 
         var all: [(String, [EvalResult])] = []
         for (name, cfg) in configs {
-            let verifier = o.verify ? (try? ProviderFactory.resolve(.verifier, config: cfg)) : nil
             print("== \(name)  \(cases.count) 例 × \(o.repeatCount)"
-                  + (verifier.map { "，复核 \($0.model)" } ?? (o.verify ? "，未配置复核" : "，不复核"))
                   + (o.myPrompts ? "，用我的提示词" : "，内置提示词") + " ==")
             let work = cases.flatMap { l in (1...o.repeatCount).map { (l, $0) } }
             var results: [EvalResult] = []
@@ -152,7 +147,7 @@ enum EvalRunner {
                 func next() {
                     guard let (l, n) = it.next() else { return }
                     let dir = root.appendingPathComponent("\(name.replacingOccurrences(of: "/", with: "_"))/\(l.c.id)-\(n)")
-                    group.addTask { await runOne(l, run: n, cfg: cfg, verifier: verifier, memDir: dir, myPrompts: o.myPrompts) }
+                    group.addTask { await runOne(l, run: n, cfg: cfg, memDir: dir, myPrompts: o.myPrompts) }
                 }
                 for _ in 0..<o.jobs { next() }
                 for await r in group {
@@ -172,8 +167,7 @@ enum EvalRunner {
 
     // MARK: - One case
 
-    static func runOne(_ l: Loaded, run: Int, cfg: SideRayConfig, verifier: ProviderFactory.Resolved?,
-                       memDir: URL, myPrompts: Bool) async -> EvalResult {
+    static func runOne(_ l: Loaded, run: Int, cfg: SideRayConfig, memDir: URL, myPrompts: Bool) async -> EvalResult {
         let c = l.c
         let now = EvalScoring.parseTime(c.time) ?? Date()
         func result(_ o: EvalOutcome, first: EvalOutcome? = nil, ms: Int = 0, said: String = "") -> EvalResult {
@@ -183,7 +177,7 @@ enum EvalRunner {
         catch { return result(.fail(.error, "临时目录：\(error)")) }
         if c.isMemory { return await runMemory(c, run: run, cfg: cfg, now: now) }
 
-        var trigger = WatchTrigger.parseCLI(c.trigger ?? (c.kind == .chat ? "chat" : "keyframe"))
+        var trigger = WatchTrigger.parseCLI(c.trigger ?? (c.kind == .chat ? "chat" : c.kind == .tip ? "tip" : "keyframe"))
         // As in the app, terminal text only reaches the model through ErrorRadar (which hands over its snippet).
         if case .errorText(let text) = trigger {
             guard let snippet = ErrorRadar.detect(text) else {
@@ -196,6 +190,7 @@ enum EvalRunner {
             trigger = .errorText(snippet)
         }
         let isChat = trigger.isChat
+        let isTip = trigger.isTip
         // Companion gate's context rule (the app checks it before calling any model).
         if isChat, let why = CompanionGate.deepWorkBlock(workedFor: EvalScoring.workedFor(c.context, trigger: trigger)) {
             var r = result(EvalScoring.score(.silent(), c.expect), first: EvalScoring.score(.silent(), c.expect),
@@ -221,19 +216,21 @@ enum EvalRunner {
             }
         }
         var context = Prompting.contextBlock(ctx, journal: journal, privacy: .allow, hasImage: image != nil, now: now)
-        if isChat, let ms = c.memories, !ms.isEmpty,
+        if isChat || isTip, let ms = c.memories, !ms.isEmpty,
            let block = MemoryLogic.promptBlock(ms.enumerated().map { EvalScoring.fact($1, index: $0, now: now) }, now: now) {
             context += "\n\n" + block
         }
+        if isChat, let days = CompanionContext.calendar(now) { context += "\n\n" + days }   // as in the app
         let remarks = c.prev.map { [WatcherPolicy.RecentRemark(id: nil, line: $0, topic: "模拟", urgency: .medium,
                                                                reaction: Reaction.ignored.rawValue,
                                                                at: now.addingTimeInterval(-120))] } ?? []
         let user = WatcherPolicy.userMessage(trigger: trigger, context: context, recentRemarks: remarks,
-                                             pending: isChat ? nil : remarks.last, now: now)
+                                             pending: isChat || isTip ? nil : remarks.last, now: now)
         let images = (true, cfg.roles.image?.isOn ?? false)
         let system = Persona.system(memoryDir: memDir) + "\n\n"
-            + (isChat ? Persona.companionInstructions(memoryDir: memDir, images: images) : Persona.watcherInstructions(memoryDir: memDir))
-        let schema = isChat ? WatcherDecision.companionSchemaJSON : WatcherDecision.schemaJSON
+            + (isChat ? Persona.companionInstructions(memoryDir: memDir, images: images)
+               : isTip ? Persona.tipInstructions(memoryDir: memDir) : Persona.watcherInstructions(memoryDir: memDir))
+        let schema = isChat ? WatcherDecision.companionSchemaJSON : isTip ? WatcherDecision.tipSchemaJSON : WatcherDecision.schemaJSON
 
         let first: WatcherDecision?
         let ms: Int
@@ -247,11 +244,9 @@ enum EvalRunner {
         }
         var notes: [String] = []
         var d = first
-        var escalated = false
         // Same order as Watcher.evaluate.
-        if !isChat, let f = first, f.needsDeepLook, let deep = Watcher.deepLookModel(cfg, verifier: verifier) {
-            escalated = true
-            d = await Watcher.ask(within: cfg.watcher.verifyTimeoutSeconds, deep, system: system, user: user,
+        if !isChat, !isTip, let f = first, f.needsDeepLook, let deep = Watcher.deepLookModel(cfg) {
+            d = await Watcher.ask(within: cfg.watcher.deepLookTimeoutSeconds, deep, system: system, user: user,
                                   image: image, maxTokens: 4096) ?? f
             notes.append("深看 \(deep.model)")
         }
@@ -261,31 +256,17 @@ enum EvalRunner {
             notes.append("重复拦截（\(why)）：「\(x.line)」")
             d = .silent(prevHandled: x.prevHandled, seen: x.seen)
         }
-        var verifyMs: Int?
-        if let x = d, x.speak, !escalated, let v = verifier,
-           WatcherPolicy.shouldVerify(trigger, hasImage: image != nil, urgency: x.urgency) {
-            let t1 = Date()
-            let second = await Watcher.ask(within: cfg.watcher.verifyTimeoutSeconds, v, system: system,
-                                           user: WatcherPolicy.verifyMessage(user: user, candidate: x), image: image, maxTokens: 4096)
-            verifyMs = Int(Date().timeIntervalSince(t1) * 1000)
-            switch WatcherPolicy.applyVerification(first: x, second: second) {
-            case .vetoed:
-                notes.append("复核否决：「\(x.line)」")
-                d = .silent(prevHandled: x.prevHandled, seen: second?.seen ?? x.seen)
-            case .kept(let k):
-                if k.line != x.line { notes.append("复核改写，初判：「\(x.line)」") }
-                d = k
-            case .unverified:
-                notes.append("复核超时")
-            }
+        // Tip gate's value bar, as a fresh gate would apply it (runtime state like recent tips isn't scored).
+        if isTip, let x = d, x.speak, x.value < TipGate.baseValue {
+            notes.append("价值不够（\(x.value) < \(TipGate.baseValue)）：「\(x.line)」")
+            d = .silent(seen: x.seen)
         }
         var said = "沉默"
         if let x = d {
-            said = x.speak ? "「\(x.line)」[\(x.urgency.rawValue)]" : (x.seen.isEmpty ? "沉默" : "沉默（看到：\(x.seen)）")
+            said = x.speak ? "「\(x.line)」[\(isTip ? "价值 \(x.value)" : x.urgency.rawValue)]" : (x.seen.isEmpty ? "沉默" : "沉默（看到：\(x.seen)）")
             if x.speak, x.image != .none { said += " [配图 \(x.image.rawValue): \(x.imageQuery)]" }
         }
         var res = result(EvalScoring.score(d, c.expect), first: EvalScoring.score(first, c.expect), ms: ms, said: said)
-        res.verifyMs = verifyMs
         res.notes = notes
         return res
     }
@@ -433,7 +414,6 @@ enum EvalRunner {
                                         "passed": r.outcome.passed, "ms": r.ms, "said": r.said, "notes": r.notes]
                 if let f = r.outcome.failure { d["failure"] = f.rawValue; d["detail"] = r.outcome.detail }
                 if let fp = r.firstPass { d["firstPassPassed"] = fp.passed }
-                if let v = r.verifyMs { d["verifyMs"] = v }
                 return d
             }
         }

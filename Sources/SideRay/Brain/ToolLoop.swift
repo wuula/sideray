@@ -68,6 +68,9 @@ enum ToolLoop {
                 calls += 1
                 let r = exhausted
                     ? ToolResult.error(L10n.s("已达到本轮最多步骤数，未执行", "Reached maximum tool steps for this turn; not executed"))
+                    : !req.tools.contains(where: { $0.name == call.name })
+                    // Only what this turn offered (actions off ⇒ no shell, even if the model names it anyway).
+                    ? ToolResult.error(L10n.s("没有这个工具：\(call.name)", "Unknown tool: \(call.name)"))
                     : await execute(call, registry: registry, context: context, callbacks: callbacks)
                 results.append(.toolResult(id: call.id, content: r.content, isError: r.isError))
             }

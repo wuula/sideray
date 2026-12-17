@@ -10,6 +10,8 @@ enum ChatReason: Equatable, Sendable {
     case back(minutes: Int)
     /// Long stretch of work in `app`, just switched to something leisurely.
     case breakAfterFocus(app: String, minutes: Int)
+    /// Just moved from one thing to another and stayed — a task boundary, the least disruptive moment to speak.
+    case switched(from: String, to: String)
     /// Randomized moment with no particular event.
     case ambient
 
@@ -17,6 +19,7 @@ enum ChatReason: Equatable, Sendable {
         switch self {
         case .back: "back"
         case .breakAfterFocus: "break"
+        case .switched: "switch"
         case .ambient: "ambient"
         }
     }
@@ -33,6 +36,11 @@ enum ChatReason: Equatable, Sendable {
                 "闲聊时机：用户在「\(app)」等工作里连续忙了大约 \(m) 分钟，刚切到轻松的内容，可能在歇口气。",
                 "Small-talk moment: after about \(m) minutes of steady work (in \"\(app)\" etc.), the user just switched to something leisurely for a breather."
             )
+        case .switched(let from, let to):
+            L10n.s(
+                "闲聊时机：用户刚从「\(from)」换到「\(to)」，停留了一会儿，正好在两件事之间。",
+                "Small-talk moment: the user just moved from \"\(from)\" to \"\(to)\" and settled in — between two tasks."
+            )
         case .ambient:
             L10n.s(
                 "闲聊时机：没有特别的事件，这是一个随机的搭话机会。",
@@ -46,14 +54,31 @@ enum ChatReason: Equatable, Sendable {
 struct CompanionGate {
     var config: CompanionConfig
     private(set) var spokenAt: [Date] = []
-    /// Consecutive "not welcome" signals (ignored = 1, dismissed = 2); engagement resets it.
+    /// "Not welcome" signals (Esc = 2); engagement resets it. Not replying isn't one: a friend who didn't answer
+    /// was usually just busy, and backing off on silence made her drift away from people who like the company.
     private(set) var streak = 0
+    /// When the user replied to small talk. Replies warm the pace up (shorter gap, bigger daily budget); an Esc
+    /// cools it back down. There's no user-facing frequency setting: `minGapMinutes` / `maxPerDay` are only the
+    /// starting point, the pace follows how the user actually reacts.
+    private(set) var repliedAt: [Date] = []
     /// "闭嘴" on a small-talk remark → no more small talk that day.
     private(set) var mutedDay: String?
+    /// Reactions to small talk said while the user was working (`duringWork`): replies there mean they don't mind
+    /// a word mid-work, so the deep-work rule relaxes (`focusWelcome`); an Esc there puts it back.
+    private(set) var focusRepliedAt: [Date] = []
+    private(set) var focusDismissedAt: [Date] = []
 
     static let maxBackoffDoublings = 3
-    /// Don't chat right after any other remark.
-    static let afterRemarkGap: TimeInterval = 300
+    /// Replies this recent shorten the gap (each one: base / (1 + n), at most 2 counted, never below the floor).
+    static let warmWindow: TimeInterval = 3 * 3600
+    static let maxWarmth = 2
+    static let gapFloorMinutes: Double = 10
+    /// Each reply today adds this many remarks to the day's budget, up to `maxPerDay × budgetCeiling`.
+    static let budgetPerReply = 2
+    static let budgetCeiling = 2
+    /// Don't chat right after any other remark. Kept well below `patienceSeconds`, or a moment that arrives just
+    /// after a reminder runs out of patience before the gap even ends.
+    static let afterRemarkGap: TimeInterval = 120
     /// This long in work without a break or leisure content = in flow; small talk would be an interruption
     /// (Clippy's lesson). "Back" and "break" moments come right after such a stretch ends, so they're unaffected.
     static let deepWorkMinutes: Double = 20
@@ -63,32 +88,84 @@ struct CompanionGate {
         workedFor >= deepWorkMinutes * 60 ? "deep work \(Int(workedFor / 60))m" : nil
     }
 
-    init(config: CompanionConfig) { self.config = config }
+    /// A remark made this far into a work stretch counts as "said while working".
+    static let duringWorkMinutes: Double = 5
+    static func isDuringWork(_ workedFor: TimeInterval) -> Bool { workedFor >= duringWorkMinutes * 60 }
+    /// Marker in the intervention log's reason, so the focus learning survives a restart.
+    static let workMarker = "[work]"
+    static let focusMemory: TimeInterval = 7 * 86400
+    /// Replies to work-time small talk (since the last Esc there) that make her stop holding back for focus.
+    static let focusWelcomeReplies = 2
 
-    /// Current minimum gap since the last small-talk remark (base × 2^streak, capped).
-    var currentGap: TimeInterval {
-        config.minGapMinutes * 60 * pow(2, Double(min(streak, Self.maxBackoffDoublings)))
+    /// The user has been answering small talk mid-work lately (and hasn't Esc'd it since) → don't hold back.
+    func focusWelcome(now: Date = Date()) -> Bool {
+        let lastNo = focusDismissedAt.filter { now.timeIntervalSince($0) < Self.focusMemory }.max()
+        let yes = focusRepliedAt.filter { t in now.timeIntervalSince(t) < Self.focusMemory && (lastNo.map { t > $0 } ?? true) }
+        return yes.count >= Self.focusWelcomeReplies
     }
 
-    /// `workedFor`: length of the current work stretch (`FocusTracker.workedFor`).
-    func evaluate(situation s: InterruptGate.Situation, lastAnyRemark: Date?, workedFor: TimeInterval = 0, now: Date = Date(),
-                  calendar: Calendar = .current) -> InterruptGate.Verdict {
+    init(config: CompanionConfig) { self.config = config }
+
+    /// A blocked moment is retried this often, for at most this long.
+    static let retryEverySeconds: Double = 20
+    static let patienceSeconds: Double = 600
+    /// Stay this long on the new site/app before it counts as a task switch.
+    static let switchSettleSeconds: Double = 20
+
+    /// Obstacles that pass on their own (worth waiting out) vs. rules that hold for a long time (quiet hours,
+    /// budget, gap, "shut up"…). Matches skip reasons from `WatcherPolicy.shouldCall` and `evaluate`.
+    static func isPassing(_ why: String) -> Bool {
+        ["typing", "user busy", "just spoke", "in flight", "min interval", "user idle", "fullscreen", "in meeting", "privacy"]
+            .contains(why)
+    }
+
+    /// Replies to small talk in the last few hours (0…maxWarmth).
+    func warmth(now: Date = Date()) -> Int {
+        min(Self.maxWarmth, repliedAt.filter { (0..<Self.warmWindow).contains(now.timeIntervalSince($0)) }.count)
+    }
+
+    /// Current minimum gap since the last small-talk remark: after an Esc, base × 2^streak (capped); otherwise
+    /// base / (1 + recent replies), not below the floor (or the base itself, if that's lower). Late at night (by the
+    /// user's own rhythm) twice that: she still talks if they're up, just less.
+    func currentGap(now: Date = Date(), night: Bool = false) -> TimeInterval {
+        let base = config.minGapMinutes * 60
+        let gap: TimeInterval
+        if streak > 0 {
+            gap = base * pow(2, Double(min(streak, Self.maxBackoffDoublings)))
+        } else {
+            let warm = base / Double(1 + warmth(now: now))
+            gap = min(base, max(Self.gapFloorMinutes * 60, warm))
+        }
+        return night ? gap * 2 : gap
+    }
+
+    /// Today's small-talk budget: base + `budgetPerReply` per reply today, capped at base × `budgetCeiling`.
+    func dailyBudget(now: Date = Date(), calendar: Calendar = .current) -> Int {
+        let replies = repliedAt.filter { calendar.isDate($0, inSameDayAs: now) }.count
+        return min(config.maxPerDay * Self.budgetCeiling, config.maxPerDay + Self.budgetPerReply * replies)
+    }
+
+    /// `workedFor`: length of the current work stretch (`FocusTracker.workedFor`); `night`: late by the user's own
+    /// rhythm (`UsageProfile.isNight`).
+    func evaluate(situation s: InterruptGate.Situation, lastAnyRemark: Date?, workedFor: TimeInterval = 0, night: Bool = false,
+                  now: Date = Date(), calendar: Calendar = .current) -> InterruptGate.Verdict {
         if !config.enabled { return .block("companion off") }
         if mutedDay == DailyGoal.dayKey(now, calendar: calendar) { return .block("small talk muted today") }
-        if Self.inQuietHours(now, start: config.quietStart, end: config.quietEnd, calendar: calendar) {
-            return .block("quiet hours")
-        }
         if s.userBusy { return .block("user busy") }
         if s.inMeeting { return .block("in meeting") }
         if s.isFullscreen { return .block("fullscreen") }
         if s.isTyping { return .block("typing") }
-        if let why = Self.deepWorkBlock(workedFor: workedFor) { return .block(why) }
+        if config.quietWhenFocused, !focusWelcome(now: now), let why = Self.deepWorkBlock(workedFor: workedFor) {
+            return .block(why)
+        }
         if let last = lastAnyRemark, now.timeIntervalSince(last) < Self.afterRemarkGap { return .block("just spoke") }
-        if let last = spokenAt.last, now.timeIntervalSince(last) < currentGap {
-            return .block("chat gap \(Int(currentGap / 60))m")
+        let gap = currentGap(now: now, night: night)
+        if let last = spokenAt.last, now.timeIntervalSince(last) < gap {
+            return .block("chat gap \(Int(gap / 60))m")
         }
         let today = spokenAt.filter { calendar.isDate($0, inSameDayAs: now) }.count
-        if today >= config.maxPerDay { return .block("daily chat budget \(config.maxPerDay) used") }
+        let budget = dailyBudget(now: now, calendar: calendar)
+        if today >= budget { return .block("daily chat budget \(budget) used") }
         return .allow
     }
 
@@ -97,37 +174,48 @@ struct CompanionGate {
         spokenAt.removeAll { now.timeIntervalSince($0) > 86400 * 2 }
     }
 
-    mutating func record(_ reaction: Reaction, at now: Date = Date(), calendar: Calendar = .current) {
+    /// `duringWork`: the remark was made while the user was working (`isDuringWork`).
+    mutating func record(_ reaction: Reaction, duringWork: Bool = false, at now: Date = Date(), calendar: Calendar = .current) {
+        if duringWork {
+            switch reaction {
+            case .accepted: focusRepliedAt.append(now)
+            case .dismissed, .muted: focusDismissedAt.append(now)
+            case .ignored: break
+            }
+            focusRepliedAt.removeAll { now.timeIntervalSince($0) > Self.focusMemory }
+            focusDismissedAt.removeAll { now.timeIntervalSince($0) > Self.focusMemory }
+        }
         switch reaction {
-        case .accepted: streak = 0
-        case .ignored: streak += 1
-        case .dismissed: streak += 2
+        case .accepted:
+            streak = 0
+            repliedAt.append(now)
+            repliedAt.removeAll { now.timeIntervalSince($0) > 86400 * 2 }
+        case .ignored: break
+        case .dismissed:
+            streak += 2
+            repliedAt.removeAll()
         case .muted:
             streak += 2
+            repliedAt.removeAll()
             mutedDay = DailyGoal.dayKey(now, calendar: calendar)
         }
     }
 
-    /// Rebuild state from the log after a restart (records in any order).
-    mutating func restore(_ records: [InterventionLog.Record], calendar: Calendar = .current) {
+    /// Rebuild state from the log after a restart (records in any order). Pass up to a week: the pace only looks at
+    /// the last two days, the focus learning at the week.
+    mutating func restore(_ records: [InterventionLog.Record], now: Date = Date(), calendar: Calendar = .current) {
         for r in records.sorted(by: { $0.ts < $1.ts }) where WatchTrigger.isChatName(r.trigger) && r.speak && r.gate == "allowed" {
-            recordSpoken(at: r.ts)
-            if let reaction = r.reaction.flatMap(Reaction.init(rawValue:)) { record(reaction, at: r.ts, calendar: calendar) }
+            let recent = now.timeIntervalSince(r.ts) < 2 * 86400
+            if recent { recordSpoken(at: r.ts) }
+            guard let reaction = r.reaction.flatMap(Reaction.init(rawValue:)) else { continue }
+            let work = (r.reason ?? "").contains(Self.workMarker)
+            if recent {
+                record(reaction, duringWork: work, at: r.ts, calendar: calendar)
+            } else if work {
+                if reaction == .accepted { focusRepliedAt.append(r.ts) }
+                if reaction == .dismissed || reaction == .muted { focusDismissedAt.append(r.ts) }
+            }
         }
-    }
-
-    /// "HH:mm" window, may wrap midnight (23:00–09:00). Malformed / missing → never quiet.
-    static func inQuietHours(_ now: Date, start: String?, end: String?, calendar: Calendar = .current) -> Bool {
-        guard let s = start.flatMap(minutes), let e = end.flatMap(minutes), s != e else { return false }
-        let c = calendar.dateComponents([.hour, .minute], from: now)
-        let m = (c.hour ?? 0) * 60 + (c.minute ?? 0)
-        return s < e ? (m >= s && m < e) : (m >= s || m < e)
-    }
-
-    private static func minutes(_ hhmm: String) -> Int? {
-        let p = hhmm.split(separator: ":")
-        guard p.count == 2, let h = Int(p[0]), let m = Int(p[1]), (0..<24).contains(h), (0..<60).contains(m) else { return nil }
-        return h * 60 + m
     }
 }
 
@@ -138,6 +226,8 @@ struct FocusTracker {
     private(set) var workSince: Date?
     private(set) var workApp = ""
     private var wasLeisure = false
+    /// Since when the user has been on leisure content (nil while working).
+    private(set) var leisureSince: Date?
 
     /// How long the current stretch of work has lasted (0 on leisure content, or before any activity was seen).
     func workedFor(now: Date) -> TimeInterval {
@@ -146,8 +236,14 @@ struct FocusTracker {
     }
 
     /// `inputAt` = time of the latest user input (now − system idle time).
+    /// How long the user has been on leisure content (0 while working).
+    func leisureFor(now: Date) -> TimeInterval {
+        leisureSince.map { max(0, now.timeIntervalSince($0)) } ?? 0
+    }
+
     mutating func note(inputAt: Date, app: String, isLeisure: Bool, awayMinutes: Double, focusMinutes: Double) -> ChatReason? {
         defer { lastInputAt = max(lastInputAt ?? inputAt, inputAt) }
+        if isLeisure { leisureSince = leisureSince ?? inputAt } else { leisureSince = nil }
         if let last = lastInputAt, inputAt.timeIntervalSince(last) >= awayMinutes * 60 {
             let away = Int(inputAt.timeIntervalSince(last) / 60)
             workSince = isLeisure ? nil : inputAt
@@ -187,9 +283,59 @@ enum LeisureClassifier {
         return hosts.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    /// Random wait for the ambient moment: exponential with the given mean, clamped to 15–120 min.
+    /// Random wait for the ambient moment: exponential with the given mean, clamped to [min(15, mean/2), 120] min
+    /// (a short mean is honored instead of being pinned at 15).
     static func ambientDelay(meanMinutes: Double, roll: Double = .random(in: 0.0001..<1)) -> TimeInterval {
         let m = -log(roll) * meanMinutes
-        return min(max(m, 15), 120) * 60
+        return min(max(m, min(15, meanMinutes / 2)), 120) * 60
+    }
+}
+
+/// What small talk sees beyond the screen (shared by the app and `--watch-once`): a friend remembers what you
+/// talked about and what your day looked like, not just the last half hour.
+enum CompanionContext {
+    /// Memory for small talk isn't narrowed to what's on screen (that pulled every chat back to work).
+    static let memoryFacts = 60
+    static let threadAge: TimeInterval = 3 * 86400
+    static let threadLimit = 20
+    static let todayTitles = 25
+
+    static func memoryQuery(_ ctx: ScreenContext, journal: [Journal.Entry]) -> String {
+        ([ctx.appName, ctx.windowTitle ?? "", ctx.url ?? ""] + journal.suffix(10).compactMap(\.title)).joined(separator: " ")
+    }
+
+    /// Today so far: time per app, plus a timeline spread over the whole day (repeats collapsed, private
+    /// entries dropped) — the last 25 raw rows only covered the last few minutes. nil when there's too little.
+    static func today(_ entries: [Journal.Entry], now: Date = Date()) -> String? {
+        guard entries.count >= 3 else { return nil }
+        let apps = Debrief.timeByApp(entries, until: now).filter { $0.seconds >= 60 }.prefix(8).map {
+            L10n.s("\($0.app) \(Int($0.seconds / 60)) 分钟", "\($0.app) \(Int($0.seconds / 60)) min")
+        }
+        var distinct: [Journal.Entry] = []
+        for e in entries where !e.isPrivate && !(e.title ?? "").isEmpty {
+            if let last = distinct.last, last.app == e.app, last.title == e.title { continue }
+            distinct.append(e)
+        }
+        let picked: [Journal.Entry]
+        if distinct.count <= todayTitles {
+            picked = distinct
+        } else {   // evenly spaced, always ending with the latest
+            let step = Double(distinct.count - 1) / Double(todayTitles - 1)
+            picked = (0..<todayTitles).map { distinct[Int((Double($0) * step).rounded())] }
+        }
+        let timeline = picked.map { "\($0.ts.formatted(date: .omitted, time: .shortened)) \($0.app) — \($0.title ?? "")" }
+        return L10n.s("[今天在电脑上做的事]（从早上到现在）\n按 App：", "[Today on the computer] (since this morning)\nBy app: ")
+            + apps.joined(separator: L10n.s("，", ", "))
+            + L10n.s("\n时间线（全天节选）：\n", "\nTimeline (spread over the day):\n") + timeline.joined(separator: "\n")
+    }
+
+    /// Festivals / solar terms / lunar date coming up this week — hooks that aren't about work. nil = nothing soon.
+    static func calendar(_ now: Date) -> String? { DayHooks.block(now) }
+
+    /// Slow, cheap: whatever happened today; called once per small-talk decision.
+    static func todayEntries(_ journal: Journal?, now: Date = Date(), calendar: Calendar = .current) async -> [Journal.Entry] {
+        let minutes = now.timeIntervalSince(calendar.startOfDay(for: now)) / 60
+        guard minutes > 1 else { return [] }
+        return await journal?.recent(minutes: minutes, now: now, limit: 2000) ?? []
     }
 }

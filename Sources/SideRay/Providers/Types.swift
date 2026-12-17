@@ -56,6 +56,8 @@ struct LLMUsage: Sendable, Equatable {
     var outputTokens = 0
     var cacheReadTokens = 0
     var cacheWriteTokens = 0
+    /// Thinking tokens, when the endpoint reports them (nil = not reported). Used to check thinking is really off.
+    var reasoningTokens: Int? = nil
 }
 
 enum LLMEvent: Sendable, Equatable {

@@ -8,6 +8,8 @@ enum WatchTrigger: Equatable, Sendable {
     case heartbeat
     /// Friend mode: a natural moment for small talk (separate prompt, gate and budget).
     case chat(ChatReason)
+    /// Tips: a moment for a technical suggestion (separate prompt and adaptive gate).
+    case tip(TipReason)
 
     var name: String {
         switch self {
@@ -17,11 +19,14 @@ enum WatchTrigger: Equatable, Sendable {
         case .preSend: "pre_send"
         case .heartbeat: "heartbeat"
         case .chat(let r): "chat_" + r.name
+        case .tip(let r): "tip_" + r.name
         }
     }
 
     var isChat: Bool { if case .chat = self { true } else { false } }
     static func isChatName(_ name: String) -> Bool { name.hasPrefix("chat_") }
+    var isTip: Bool { if case .tip = self { true } else { false } }
+    static func isTipName(_ name: String) -> Bool { name.hasPrefix("tip_") }
 
     /// Error / pre-send triggers carry their evidence as text; skipping the screenshot saves the upload.
     var wantsImage: Bool {
@@ -43,6 +48,7 @@ enum WatchTrigger: Equatable, Sendable {
             L10n.s("定期检查（用户一直在当前活动中）。重点看是否偏离今天的目标。",
                    "Periodic check (user has been active here). Focus on whether they're drifting from today's goal.")
         case .chat(let r): r.describe
+        case .tip(let r): r.describe
         case .errorText(let s):
             L10n.s(
                 "终端/IDE 里刚出现了疑似报错：\n```\n\(s)\n```\n判断这是否是真正需要用户注意的错误；是的话用一句话指出原因或下一步。",
@@ -69,7 +75,9 @@ enum WatcherPolicy {
         if idleSeconds > idleStop && !t.isPriority { return "user idle" }
         if !gateCouldAllow { return "gate closed" }
         if inFlight { return "in flight" }
-        if !t.isPriority && sinceLastCall < minInterval { return "min interval" }
+        // Tips are rare (a pause or a stuck pattern) and already paced by TipGate; the cost guard is for the
+        // routine keyframe stream, which would otherwise swallow most tip moments.
+        if !t.isPriority && !t.isTip && sinceLastCall < minInterval { return "min interval" }
         return nil
     }
 
@@ -82,11 +90,27 @@ enum WatcherPolicy {
         var reaction: String?
         var at: Date
         var isChat = false
+        var isTip = false
+        /// Which reminder channel it came from (for the channel-wide bar; unused for small talk and tips).
+        var channel: InterruptGate.Channel = .screen
+        /// Small talk said while the user was working (for the focus learning).
+        var duringWork = false
+        /// Came with a picture (for the picture budget).
+        var hasImage = false
     }
 
-    static let maxListedRemarks = 6
+    static let maxListedRemarks = 10
     /// How long after a remark the watcher still asks whether the user acted on it.
     static let handledWindow: TimeInterval = 600
+    /// What she said in the last half day is listed and, once the model flags something as the same thing, stays
+    /// blocked that long (unless it escalates to high). A 30-minute memory had her telling the same person the same
+    /// thing four times in an afternoon — they saw it the first time.
+    static let memoryWindow: TimeInterval = 12 * 3600
+
+    /// The configured same-thing window, stretched to `memoryWindow` (0 = off stays off).
+    static func sameThingWindow(_ configured: TimeInterval) -> TimeInterval {
+        configured > 0 ? max(configured, memoryWindow) : 0
+    }
 
     /// Remarks listed in the prompt (oldest first; `sameAs` numbers index into this list, 1-based).
     static func listed(_ all: [RecentRemark], window: TimeInterval, now: Date = Date()) -> [RecentRemark] {
@@ -130,8 +154,8 @@ enum WatcherPolicy {
             }.joined(separator: "\n")
         }
         if !recentRemarks.isEmpty {
-            s += L10n.s("\n\n[你最近主动说过的话]（编号 · 多久前 · 用户反应；同一件事不要再说，sameAs 填编号）\n",
-                        "\n\n[Your recent remarks] (# · how long ago · user reaction; don't repeat the same thing — set sameAs to its #)\n")
+            s += L10n.s("\n\n[你最近主动说过的话]（编号 · 多久前 · 用户反应；这些用户都看到了，没照做多半是有意的或者已经知道。同一件事换个说法、换个角度、隔几个小时都不要再说，sameAs 填编号）\n",
+                        "\n\n[Your recent remarks] (# · how long ago · user reaction; the user saw all of these — not acting on one usually means it was deliberate or already known. Don't raise the same thing again, reworded, from another angle, or hours later — set sameAs to its #)\n")
             s += recentRemarks.enumerated().map { i, r in
                 let react = r.reaction ?? L10n.s("未知", "unknown")
                 return L10n.s("#\(i + 1) · \(ago(r.at, now: now)) · \(react)：\(r.line)",
@@ -147,76 +171,6 @@ enum WatcherPolicy {
         }
         s += L10n.s("\n\n按要求只输出 JSON。", "\n\nOutput JSON only as instructed.")
         return s
-    }
-
-    /// Only screenshot-based, non-urgent remarks get a second opinion: misreads happen on screenshots, while
-    /// error/pre-send remarks are text-evidenced, and `high` means "say it now or it's too late" (a 5–8 s
-    /// verification would arrive after the Enter key). Repeated high remarks are handled by `sameAs`.
-    /// Small talk isn't verified: the verifier's bar ("useful, user unaware") is the wrong question for it.
-    static func shouldVerify(_ t: WatchTrigger, hasImage: Bool, urgency: Urgency) -> Bool {
-        t.wantsImage && hasImage && urgency < .high && !t.isChat
-    }
-
-    static func verifyMessage(user: String, candidate d: WatcherDecision) -> String {
-        let tail = L10n.s("\n\n按要求只输出 JSON。", "\n\nOutput JSON only as instructed.")
-        let base = user.replacingOccurrences(of: tail, with: "")
-        if L10n.isEnglish {
-            return base + """
-
-
-            [Needs verification] A faster model looked at this screen and wants to tell the user: "\(d.line)"
-            (urgency \(d.urgency.rawValue); it saw: \(d.seen.isEmpty ? "unspecified" : d.seen); reason: \(d.reason.isEmpty ? "unspecified" : d.reason))
-            You are the verifier — inspect the screenshot independently. Keep (speak=true) only if ALL hold: the issue is actually on screen; it is genuinely useful right now and the user is likely unaware; it is NOT something the user is doing intentionally (e.g. their own automation or a confirmed deletion).
-            If keeping it, you may tighten `line` to be more accurate and concise, and set `urgency` as you see fit. If any check fails, set speak=false.
-
-            Output JSON only as instructed.
-            """
-        }
-        return base + """
-
-
-        [待复核] 一个较快的模型看了同一画面，想主动对用户说：「\(d.line)」
-        （紧急度 \(d.urgency.rawValue)；它看到：\(d.seen.isEmpty ? "未说明" : d.seen)；理由：\(d.reason.isEmpty ? "未说明" : d.reason)）
-        你是复核者，自己看截图独立判断。只有同时满足才保留（speak=true）：屏幕上确实有这件事；对用户此刻真的有用、用户自己可能没意识到；不是用户自己有意在做的事（例如用户自己在跑的自动化、自己确认过的删除）。
-        保留时可以改写 line，让它更准、更短；urgency 按你的判断填。任何一条不满足就 speak=false。
-
-        按要求只输出 JSON。
-        """
-    }
-
-    enum VerifyOutcome: Equatable {
-        case kept(WatcherDecision)        // verifier agreed (possibly rewording / re-rating)
-        case vetoed(reason: String)       // verifier said don't speak
-        case unverified(WatcherDecision)  // timeout / error → first verdict stands (fail-open)
-
-        var label: String {
-            switch self { case .kept: "kept"; case .vetoed: "vetoed"; case .unverified: "unverified" }
-        }
-
-        var logReason: String {
-            switch self {
-            case .kept(let d): d.logReason
-            case .vetoed(let r): r
-            case .unverified(let d): d.logReason + L10n.s("｜[复核] 超时或失败", " | [verify] timed out or failed")
-            }
-        }
-    }
-
-    static func applyVerification(first: WatcherDecision, second: WatcherDecision?) -> VerifyOutcome {
-        guard let v = second else { return .unverified(first) }
-        let prefix = L10n.s("[初判] \(first.logReason)｜[复核] ", "[first] \(first.logReason) | [verify] ")
-        guard v.speak else {
-            return .vetoed(reason: prefix + (v.seen.isEmpty
-                                             ? L10n.s("否决", "vetoed")
-                                             : L10n.s("否决，看到：" + v.seen, "vetoed, saw: " + v.seen)))
-        }
-        var d = first
-        d.line = v.line
-        d.urgency = v.urgency
-        if !v.topic.isEmpty && v.topic != "其他" && v.topic.lowercased() != "other" { d.topic = v.topic }
-        d.reason = L10n.s("[初判] \(first.line)｜[复核] ", "[first] \(first.line) | [verify] ")
-            + (v.reason.isEmpty ? L10n.s("保留", "kept") : v.reason)
-        return .kept(d)
     }
 
     static func ago(_ t: Date, now: Date) -> String {
@@ -236,6 +190,8 @@ final class Watcher {
         let decision: WatcherDecision
         let logID: Int64?
         var isChat = false
+        /// Tips are shown as captions only (never spoken) and linger longer.
+        var isTip = false
         /// Small talk can come with a picture (already fetched and stored locally).
         var image: ChatImage? = nil
     }
@@ -244,8 +200,10 @@ final class Watcher {
     var situation: () -> InterruptGate.Situation = { .init() }
     /// Extra read-only context (MCP resources such as today's calendar).
     var externalContext: () async -> String? = { nil }
-    /// Long-term memory: facts relevant to a query (small talk only; nil = none / memory off).
-    var memoryContext: (String) -> String? = { _ in nil }
+    /// Long-term memory: facts for a query, at least `limit` of them (small talk only; nil = none / memory off).
+    var memoryContext: (String, Int) -> String? = { _, _ in nil }
+    /// Recent chat thread with the user (what was actually said, both sides).
+    var threadContext: () -> String? = { nil }
 
     private let configStore: ConfigStore
     private let perception: PerceptionHub
@@ -253,7 +211,20 @@ final class Watcher {
     let log: InterventionLog?
     private(set) var gate: InterruptGate
     private(set) var companion: CompanionGate
+    private(set) var tips = TipGate()
+    private var stuck = StuckDetector()
+    private var pauseWork: DispatchWorkItem?
+    private var lastPauseCheck: Date = .distantPast
     private var focus = FocusTracker()
+    /// Work vs. leisure per site/app (owned by perception, which also learns which sites are private).
+    private var leisure: LeisureLearner { perception.sites }
+    /// A chat moment that hit a passing obstacle (typing, another call…) keeps retrying until this time.
+    private var chatDeadline: Date?
+    /// Where the user is now (site for browsers, else app) — for the "switched tasks" moment.
+    private var place = ""
+    private var placeName = ""
+    private var switchWork: DispatchWorkItem?
+    private var lastSwitchMoment: Date = .distantPast
     private var chatWork: DispatchWorkItem?
     private var ambientTask: Task<Void, Never>?
     private var ambientConfig: CompanionConfig?
@@ -280,6 +251,12 @@ final class Watcher {
         log = try? InterventionLog(url: Paths.home.appendingPathComponent("interventions.sqlite"))
         Task { await self.restoreFeedback() }
         configureLive(configStore.config)
+        // A site/app just turned out to be leisure while the user is on it → re-check for a "break" moment.
+        perception.onSiteLearned = { [weak self] key, isLeisure in
+            guard let self, isLeisure else { return }
+            let ctx = self.perception.context.current
+            if LeisureClassifier.learnKey(bundleID: ctx.bundleID, url: ctx.url) == key { self.noteActivity(ctx) }
+        }
     }
 
     func apply(config: SideRayConfig) {
@@ -293,7 +270,8 @@ final class Watcher {
     func setPaused(_ p: Bool) {
         paused = p
         if p {
-            settleWork?.cancel(); preSendWork?.cancel(); chatWork?.cancel()
+            settleWork?.cancel(); preSendWork?.cancel(); chatWork?.cancel(); switchWork?.cancel(); pauseWork?.cancel()
+            chatDeadline = nil
             if let live { Task { await live.close() } }   // paused = nothing leaves the machine
         }
     }
@@ -327,6 +305,7 @@ final class Watcher {
     func noteContext(_ ctx: ScreenContext) {
         let cfg = configStore.config.watcher
         noteActivity(ctx)
+        noteStuck(ctx)
         if ctx.bundleID != lastBundle {
             lastBundle = ctx.bundleID
             settleWork?.cancel()
@@ -373,6 +352,7 @@ final class Watcher {
 
     func noteKeyframe() {
         noteActivity(perception.context.current)
+        notePause(perception.context.current)
         // Live on: push the frame into the session first, so the decision turn sees it.
         if let live, !paused, configStore.config.watcher.enabled, !perception.privacy.isBlocked,
            let kf = perception.latestKeyframe {
@@ -386,15 +366,22 @@ final class Watcher {
         fire(.keyframe)
     }
 
-    func recordReaction(logID: Int64?, topic: String, _ reaction: Reaction, implicit: Bool = false, chat: Bool = false) {
-        gate.record(reaction, topic: topic)
-        if chat { companion.record(reaction) }
+    func recordReaction(logID: Int64?, topic: String, _ reaction: Reaction, implicit: Bool = false, chat: Bool = false,
+                        tip: Bool = false) {
+        let remark = recentRemarks.last(where: { $0.id == logID && $0.topic == topic })
+        if tip {
+            tips.record(reaction, topic: topic)
+        } else {
+            gate.record(reaction, topic: topic, channel: chat ? nil : remark?.channel ?? .screen)
+        }
+        if chat { companion.record(reaction, duringWork: remark?.duringWork ?? false) }
+        if remark?.hasImage == true { imageBudget.record(reaction) }
         if let i = recentRemarks.lastIndex(where: { $0.id == logID && $0.topic == topic }),
            reaction.outranks(recentRemarks[i].reaction.flatMap(Reaction.init(rawValue:))) {
             recentRemarks[i].reaction = reaction.rawValue
         }
         if let logID, let log { Task { await log.setReaction(logID, reaction) } }
-        Metrics.log("reaction", ["reaction": reaction.rawValue, "topic": topic, "implicit": implicit, "chat": chat])
+        Metrics.log("reaction", ["reaction": reaction.rawValue, "topic": topic, "implicit": implicit, "chat": chat, "tip": tip])
         if reaction == .dismissed || reaction == .muted {
             let line = recentRemarks.last(where: { $0.id == logID })?.line ?? ""
             FeedbackMemory.append(reaction == .muted
@@ -413,13 +400,33 @@ final class Watcher {
             idleSeconds: ActivityMonitor.idleSeconds(), idleStop: cfg.watcher.idleStopSeconds, inFlight: inFlight,
             sinceLastCall: Date().timeIntervalSince(lastCallAt), minInterval: cfg.watcher.minCallIntervalSeconds,
             gateCouldAllow: trigger.isChat
-                ? companion.evaluate(situation: sit, lastAnyRemark: gate.spokenAt.last, workedFor: focus.workedFor(now: Date())).allowed
-                : gate.couldAllow(maxUrgency: .high, situation: sit))
+                ? companionVerdict(sit).allowed
+                : trigger.isTip ? tips.couldAllow(situation: sit, lastAnyRemark: lastRemarkAt)
+                : gate.couldAllow(maxUrgency: .high, channel: .of(trigger: trigger.name), situation: sit))
         if let skip {
-            if skip == "in flight" && trigger.isPriority { pendingPriority = trigger }
-            if trigger.isPriority { Metrics.log("watcher_skip", ["trigger": trigger.name, "reason": skip]) }
+            if skip == "in flight" {
+                // Run right after the current call. Priority triggers win over a waiting tip.
+                if trigger.isPriority || (trigger.isTip && !(pendingPriority?.isPriority ?? false)) {
+                    pendingPriority = trigger
+                }
+            }
+            var why = skip
+            if case .chat(let reason) = trigger {
+                if skip == "gate closed", case .block(let b) = companionVerdict(sit) {
+                    why = b
+                }
+                if retryChat(reason, because: why) { why += " (waiting)" }
+            }
+            if trigger.isTip, skip == "gate closed",
+               case .block(let b) = tips.evaluate(value: 5, topic: "", situation: sit, lastAnyRemark: lastRemarkAt) {
+                why = b
+            }
+            if trigger.isPriority || trigger.isChat || trigger.isTip {
+                Metrics.log("watcher_skip", ["trigger": trigger.name, "reason": why])
+            }
             return
         }
+        if trigger.isChat { chatDeadline = nil }
         inFlight = true
         lastCallAt = Date()
         Task {
@@ -440,31 +447,37 @@ final class Watcher {
         if let ext = await externalContext() {
             context += L10n.s("\n\n<外部信息（只读）>\n\(ext)\n</外部信息>", "\n\n<external_context read_only=\"true\">\n\(ext)\n</external_context>")
         }
-        if trigger.isChat {
-            let query = ([ctx.appName, ctx.windowTitle ?? "", ctx.url ?? ""] + journal.suffix(10).compactMap(\.title))
-                .joined(separator: " ")
-            if let memory = memoryContext(query) { context += "\n\n" + memory }
+        if trigger.isChat || trigger.isTip {   // memory (tech stack, habits) and today's arc help tips too
+            if let memory = memoryContext(CompanionContext.memoryQuery(ctx, journal: journal), CompanionContext.memoryFacts) {
+                context += "\n\n" + memory
+            }
+            if !perception.privacy.isBlocked,
+               let today = CompanionContext.today(await CompanionContext.todayEntries(perception.journal)) {
+                context += "\n\n" + today
+            }
+            if trigger.isChat, let thread = threadContext() { context += "\n\n" + thread }
+            if trigger.isChat, let days = CompanionContext.calendar(Date()) { context += "\n\n" + days }
         }
         let isChat = trigger.isChat
-        let listed = WatcherPolicy.listed(recentRemarks, window: cfg.interrupt.sameThingSeconds)
-        let pending = isChat ? nil : WatcherPolicy.pending(recentRemarks)
+        let isTip = trigger.isTip
+        let channel = InterruptGate.Channel.of(trigger: trigger.name)
+        let sameThing = WatcherPolicy.sameThingWindow(cfg.interrupt.sameThingSeconds)
+        let listed = WatcherPolicy.listed(recentRemarks, window: sameThing)
+        let pending = isChat || isTip ? nil : WatcherPolicy.pending(recentRemarks)
         let pastChats = isChat ? await pastChats(excluding: listed) : []
         let user = WatcherPolicy.userMessage(trigger: trigger, context: context, recentRemarks: listed, pending: pending,
                                              pastChats: pastChats)
         let images = ChatImages.ability(cfg)
+        let picturesLeft = imageBudget.allows(perDay: cfg.watcher.companion.imagesPerDay)
         let system = Persona.system() + "\n\n"
-            + (isChat ? Persona.companionInstructions(images: (images.web && imageBudget.allows(perDay: cfg.watcher.companion.imagesPerDay),
-                                                               images.generate && imageBudget.allows(perDay: cfg.watcher.companion.imagesPerDay)))
-                      : Persona.watcherInstructions())
-        let schema = isChat ? WatcherDecision.companionSchemaJSON : WatcherDecision.schemaJSON
+            + (isChat ? Persona.companionInstructions(images: (images.web && picturesLeft, images.generate && picturesLeft))
+                      : isTip ? Persona.tipInstructions() : Persona.watcherInstructions())
+        let schema = isChat ? WatcherDecision.companionSchemaJSON : isTip ? WatcherDecision.tipSchemaJSON : WatcherDecision.schemaJSON
 
         var decision: WatcherDecision?
         var model = ""
-        var escalated = false
-        // The stronger model: the verifier if configured, else the chat model (when it differs from the watcher).
-        let verifier = try? ProviderFactory.resolve(.verifier, config: cfg)
         // Live session first (already holds the recent frames); any problem → the normal HTTP call.
-        if let live, !isChat, !perception.privacy.isBlocked {
+        if let live, !isChat, !isTip, !perception.privacy.isBlocked {
             let t0 = Date()
             decision = await live.ask(
                 user + L10n.s("\n（画面已通过实时画面流发给你，以最新一帧为准。）", "\n(Frames were streamed via Live Vision; use the latest frame.)"),
@@ -483,11 +496,10 @@ final class Watcher {
                 decision = try await Self.ask(r, system: system, user: user, image: image, maxTokens: cfg.watcher.maxTokens,
                                               schema: schema)
             }
-            if !isChat, let d = decision, d.needsDeepLook,
-               let deep = Self.deepLookModel(cfg, verifier: verifier) {
+            if !isChat, !isTip, let d = decision, d.needsDeepLook,
+               let deep = Self.deepLookModel(cfg) {
                 model += " → " + deep.model
-                escalated = true
-                decision = await Self.ask(within: cfg.watcher.verifyTimeoutSeconds, deep, system: system, user: user,
+                decision = await Self.ask(within: cfg.watcher.deepLookTimeoutSeconds, deep, system: system, user: user,
                                           image: image, maxTokens: 4096) ?? d
             }
         } catch {
@@ -496,56 +508,34 @@ final class Watcher {
             return
         }
         let latency = Int(Date().timeIntervalSince(start) * 1000)
-        guard var d = decision else {
+        guard let d = decision else {
             Metrics.log("watcher_unparsable", ["trigger": trigger.name, "ms": latency])
             return
         }
 
         // Implicit feedback: the screen shows the user acted on the previous remark → count it as accepted.
         if d.prevHandled == .yes, let p = pending {
-            recordReaction(logID: p.id, topic: p.topic, .accepted, implicit: true)
+            recordReaction(logID: p.id, topic: p.topic, .accepted, implicit: true, tip: p.isTip)
         }
 
         var gateResult = "allowed"
         if d.speak {
             let verdict: InterruptGate.Verdict = WatcherPolicy.repeatBlock(
-                d, listed: listed, all: recentRemarks, sameThingWindow: cfg.interrupt.sameThingSeconds,
+                d, listed: listed, all: recentRemarks, sameThingWindow: sameThing,
                 topicWindow: cfg.interrupt.repeatTopicSeconds).map { .block($0) }
-                ?? (isChat ? companion.evaluate(situation: situation(), lastAnyRemark: gate.spokenAt.last, workedFor: focus.workedFor(now: Date()))
-                           : gate.evaluate(urgency: d.urgency, topic: d.topic, situation: situation()))
+                ?? (isChat ? companionVerdict(situation())
+                    : isTip ? tips.evaluate(value: d.value, topic: d.topic, situation: situation(), lastAnyRemark: lastRemarkAt)
+                    : gate.evaluate(urgency: d.urgency, topic: d.topic, channel: channel, situation: situation()))
             if case .block(let why) = verdict { gateResult = "blocked: " + why }
         } else {
             gateResult = "silent"
         }
 
-        // Second opinion: a cheap model's screenshot-based remark is double-checked by the stronger one
-        // before it interrupts the user (only when it would actually be shown).
         var logReason = d.logReason
-        var verify = "-"
-        if d.speak, gateResult == "allowed", !escalated, let v = verifier,
-           WatcherPolicy.shouldVerify(trigger, hasImage: image != nil, urgency: d.urgency) {
-            model += " ✓ " + v.model
-            let t0 = Date()
-            let second = await Self.ask(within: cfg.watcher.verifyTimeoutSeconds, v, system: system,
-                                        user: WatcherPolicy.verifyMessage(user: user, candidate: d),
-                                        image: image, maxTokens: 4096)
-            let outcome = WatcherPolicy.applyVerification(first: d, second: second)
-            verify = outcome.label + " \(Int(Date().timeIntervalSince(t0) * 1000))ms"
-            logReason = outcome.logReason
-            switch outcome {
-            case .vetoed:
-                gateResult = "vetoed by verifier"
-            case .kept(let final), .unverified(let final):
-                d = final
-                if case .block(let why) = gate.evaluate(urgency: d.urgency, topic: d.topic, situation: situation()) {
-                    gateResult = "blocked: " + why
-                }
-            }
-            // The user moved on while we were double-checking → the remark no longer fits the screen.
-            if gateResult == "allowed", perception.context.current.bundleID != ctx.bundleID {
-                gateResult = "stale: app changed during verify"
-            }
-        }
+        if isTip, d.speak { logReason += L10n.s("｜[价值] \(d.value)", " | [value] \(d.value)") }
+        let worked = focus.workedFor(now: Date())
+        let duringWork = isChat && CompanionGate.isDuringWork(worked)
+        if duringWork { logReason += " | \(CompanionGate.workMarker) \(Int(worked / 60))m" }
         // A picture for small talk: fetched only once the line is cleared to go out. Failure → line alone.
         var picture: ChatImage?
         if isChat, d.speak, gateResult == "allowed", d.image != .none {
@@ -556,7 +546,7 @@ final class Watcher {
                 let (img, note) = await ChatImages.fetch(kind: d.image, query: d.imageQuery, config: cfg)
                 picture = img
                 logReason += L10n.s("｜[配图] \(d.image.rawValue) \(d.imageQuery)：\(note)", " | [image] \(d.image.rawValue) \(d.imageQuery): \(note)")
-                if case .block(let why) = companion.evaluate(situation: situation(), lastAnyRemark: gate.spokenAt.last, workedFor: focus.workedFor(now: Date())) {
+                if case .block(let why) = companionVerdict(situation()) {
                     gateResult = "stale: \(why) after picture"
                 }
             }
@@ -568,17 +558,19 @@ final class Watcher {
                                          reason: logReason, gate: gateResult, latencyMs: totalMs, model: model),
                                    silentRate: cfg.watcher.sampleSilentRate)
         Metrics.log("watcher", ["trigger": trigger.name, "speak": d.speak, "urgency": d.urgency.rawValue,
-                                "gate": gateResult, "ms": latency, "total_ms": totalMs, "verify": verify,
+                                "gate": gateResult, "ms": latency, "total_ms": totalMs,
                                 "topic": d.topic, "sameAs": d.sameAs, "image": picture?.kind.rawValue ?? "-",
-                                "prevHandled": pending == nil ? "-" : d.prevHandled.rawValue])
+                                "prevHandled": pending == nil ? "-" : d.prevHandled.rawValue,
+                                "value": isTip ? d.value : 0, "need": isTip ? tips.requiredValue() : 0])
 
         guard d.speak, gateResult == "allowed", !paused, !perception.privacy.isBlocked else { return }
-        if isChat { companion.recordSpoken() } else { gate.recordSpoken() }
+        if isChat { companion.recordSpoken() } else if isTip { tips.recordShown() } else { gate.recordSpoken() }
         if picture != nil { imageBudget.record() }
         recentRemarks.append(.init(id: id, line: d.line, topic: d.topic, urgency: d.urgency, reaction: nil, at: Date(),
-                                   isChat: isChat))
+                                   isChat: isChat, isTip: isTip, channel: channel, duringWork: duringWork,
+                                   hasImage: picture != nil))
         if recentRemarks.count > 20 { recentRemarks.removeFirst() }
-        onRemark?(Remark(decision: d, logID: id, isChat: isChat, image: picture))
+        onRemark?(Remark(decision: d, logID: id, isChat: isChat, isTip: isTip, image: picture))
     }
 
     static func ask(_ r: ProviderFactory.Resolved, system: String, user: String, image: Data?,
@@ -618,16 +610,16 @@ final class Watcher {
         return WatcherDecision.parse(parser.text)
     }
 
-    /// `ask` with a deadline; nil on timeout, error, or an unparsable answer.
-    /// Who takes a `needsDeepLook` decision: the verifier if configured, else the chat model — only when it differs
-    /// from the watcher (asking the same model again adds latency, not insight). Shared with `--eval`.
-    static func deepLookModel(_ cfg: SideRayConfig, verifier: ProviderFactory.Resolved?) -> ProviderFactory.Resolved? {
+    /// Who takes a `needsDeepLook` decision: the chat model — only when it differs from the watcher
+    /// (asking the same model again adds latency, not insight). Shared with `--eval`.
+    static func deepLookModel(_ cfg: SideRayConfig) -> ProviderFactory.Resolved? {
         let r = try? ProviderFactory.resolve(.watcher, config: cfg)
-        guard let deep = verifier ?? (try? ProviderFactory.resolve(.chat, config: cfg)),
+        guard let deep = try? ProviderFactory.resolve(.chat, config: cfg),
               deep.model != r?.model || deep.provider.name != r?.provider.name else { return nil }
         return deep
     }
 
+    /// `ask` with a deadline; nil on timeout, error, or an unparsable answer.
     static func ask(within seconds: Double, _ r: ProviderFactory.Resolved, system: String, user: String,
                     image: Data?, maxTokens: Int) async -> WatcherDecision? {
         await withTaskGroup(of: WatcherDecision?.self) { group in
@@ -654,6 +646,75 @@ final class Watcher {
         }
     }
 
+    // MARK: Tips (the tech-savvy friend)
+
+    /// Latest remark of any kind except small talk (reminder or tip) — for "don't talk right after something else".
+    private var lastRemarkAt: Date? {
+        [gate.spokenAt.last, tips.shownAt.last].compactMap { $0 }.max()
+    }
+
+    /// Where a tip could make sense: work in front (not leisure, not a chat/mail window, not a meeting).
+    private func isTipContext(_ ctx: ScreenContext) -> Bool {
+        !ctx.bundleID.isEmpty && ctx.bundleID != Bundle.main.bundleIdentifier
+            && !leisure.isLeisure(bundleID: ctx.bundleID, url: ctx.url)
+            && !SendGuard.appliesTo(ctx.bundleID) && !MeetingDetector.inMeeting(ctx)
+    }
+
+    private var tipsOn: Bool {
+        let cfg = configStore.config.watcher
+        return cfg.enabled && Self.tipsEnabled(cfg, usage: perception.usage) && !paused && !perception.privacy.isBlocked
+    }
+
+    /// The user's explicit choice, else on for people who write code (seen in the last week's timeline).
+    nonisolated static func tipsEnabled(_ cfg: WatcherConfig, usage: UsageProfile) -> Bool { cfg.tips ?? usage.isDeveloper }
+
+    /// Small talk's gate with what only the app knows: the current work stretch and whether it's late for this user.
+    private func companionVerdict(_ sit: InterruptGate.Situation) -> InterruptGate.Verdict {
+        companion.evaluate(situation: sit, lastAnyRemark: lastRemarkAt, workedFor: focus.workedFor(now: Date()),
+                           night: perception.usage.isNight(Date()))
+    }
+
+    /// Done with work for now: on leisure content for a while (for the end-of-day debrief).
+    func windingDown(now: Date = Date()) -> Bool { focus.leisureFor(now: now) >= 10 * 60 }
+
+    /// Typed in a work app, then stopped: once the pause has lasted `TipMoments.pauseSeconds` (and they're still
+    /// there, on the same app), it's a moment to look for a tip. Armed by keyframes (the screen settles right
+    /// after typing stops), so there's no polling.
+    private func notePause(_ ctx: ScreenContext) {
+        guard tipsOn, isTipContext(ctx) else { return }
+        let sinceKey = activity.secondsSinceKey()
+        guard sinceKey < TipMoments.typedWithin else { return }
+        let bundle = ctx.bundleID
+        let app = ctx.appName
+        pauseWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.tipsOn else { return }
+                let now = self.perception.context.current
+                guard now.bundleID == bundle, self.isTipContext(now),
+                      self.activity.secondsSinceKey() >= TipMoments.pauseSeconds,
+                      ActivityMonitor.idleSeconds() < 60,
+                      Date().timeIntervalSince(self.lastPauseCheck) >= TipMoments.pauseRecheck else { return }
+                self.lastPauseCheck = Date()
+                self.fire(.tip(.pause(app: app)))
+            }
+        }
+        pauseWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(1, TipMoments.pauseSeconds - sinceKey) + 0.3, execute: work)
+    }
+
+    /// Bouncing between code and lookup pages → probably stuck; give the new page a few seconds to render first.
+    private func noteStuck(_ ctx: ScreenContext) {
+        guard tipsOn, !ctx.browserLookupPending,
+              stuck.note(StuckDetector.place(bundleID: ctx.bundleID, url: ctx.url), at: Date()) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + TipMoments.stuckSettleSeconds) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.tipsOn else { return }
+                self.fire(.tip(.stuck))
+            }
+        }
+    }
+
     // MARK: Friend mode (small talk)
 
     /// Screen woke / session unlocked: the user is (probably) back.
@@ -663,19 +724,73 @@ final class Watcher {
     private func noteActivity(_ ctx: ScreenContext) {
         let cc = configStore.config.watcher.companion
         let inputAt = Date().addingTimeInterval(-ActivityMonitor.idleSeconds())
-        let leisure = LeisureClassifier.isLeisure(bundleID: ctx.bundleID, url: ctx.url)
-        guard let reason = focus.note(inputAt: inputAt, app: ctx.appName, isLeisure: leisure,
-                                      awayMinutes: cc.awayMinutes, focusMinutes: cc.focusMinutes),
-              cc.enabled, configStore.config.watcher.enabled, !paused else { return }
+        let cfg = configStore.config
+        let isLeisure = leisure.isLeisure(bundleID: ctx.bundleID, url: ctx.url)
+        if !isLeisure, cc.enabled, cfg.watcher.enabled, !paused, !perception.privacy.isBlocked {
+            leisure.learnIfNeeded(ctx, config: cfg)
+        }
+        let reason = focus.note(inputAt: inputAt, app: ctx.appName, isLeisure: isLeisure,
+                                awayMinutes: cc.awayMinutes, focusMinutes: cc.focusMinutes)
+        guard cc.enabled, cfg.watcher.enabled, !paused else { return }
+        // Always track where they are; a back/break moment takes precedence over a plain switch.
+        noteSwitch(ctx, cooldownMinutes: reason == nil ? cc.switchMinutes : 0)
         // Let them settle first (unlocking, picking a video…); still active then → ask.
-        if case .back = reason { scheduleChat(reason, after: 30) } else { scheduleChat(reason, after: 15) }
+        if let reason {
+            if case .back = reason { scheduleChat(reason, after: 30) } else { scheduleChat(reason, after: 15) }
+        }
     }
 
-    private func scheduleChat(_ reason: ChatReason, after seconds: Double) {
+    /// Moved to another site/app and stayed there → a task boundary worth considering for a word.
+    private func noteSwitch(_ ctx: ScreenContext, cooldownMinutes: Double) {
+        guard !ctx.browserLookupPending else { return }
+        let key = LeisureClassifier.learnKey(bundleID: ctx.bundleID, url: ctx.url) ?? ctx.bundleID
+        guard !key.isEmpty, key != place else { return }
+        let from = placeName
+        let to = perception.privacy.isBlocked || !key.hasPrefix("site:") ? ctx.appName : String(key.dropFirst(5))
+        place = key
+        placeName = to
+        switchWork?.cancel()
+        guard cooldownMinutes > 0, !from.isEmpty, from != to else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.place == key, !self.chatMomentActive,
+                      Date().timeIntervalSince(self.lastSwitchMoment) >= cooldownMinutes * 60 else { return }
+                self.lastSwitchMoment = Date()
+                self.scheduleChat(.switched(from: from, to: to), after: 0)
+            }
+        }
+        switchWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + CompanionGate.switchSettleSeconds, execute: work)
+    }
+
+    /// A chat moment is scheduled or waiting out an obstacle → don't start another one on top.
+    private var chatMomentActive: Bool { chatDeadline.map { Date() < $0 } ?? false }
+
+    /// A passing obstacle (typing, another call, just spoke…) → try the same moment again shortly, like a friend
+    /// waiting for you to finish your sentence. Returns whether a retry was scheduled.
+    @discardableResult
+    private func retryChat(_ reason: ChatReason, because why: String) -> Bool {
+        guard CompanionGate.isPassing(why), let deadline = chatDeadline, Date() < deadline else {
+            chatDeadline = nil
+            return false
+        }
+        scheduleChat(reason, after: CompanionGate.retryEverySeconds, retry: true)
+        return true
+    }
+
+    private func scheduleChat(_ reason: ChatReason, after seconds: Double, retry: Bool = false) {
+        if !retry { chatDeadline = Date().addingTimeInterval(seconds + CompanionGate.patienceSeconds) }
         chatWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, ActivityMonitor.idleSeconds() < 60 else { return }
+                guard let self else { return }
+                // Not at the keyboard right now → wait for them (within the patience window).
+                if ActivityMonitor.idleSeconds() >= 60 {
+                    if !self.retryChat(reason, because: "user idle") {
+                        Metrics.log("watcher_skip", ["trigger": WatchTrigger.chat(reason).name, "reason": "user idle"])
+                    }
+                    return
+                }
                 self.fire(.chat(reason))
             }
         }
@@ -695,7 +810,7 @@ final class Watcher {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(LeisureClassifier.ambientDelay(meanMinutes: cc.ambientMeanMinutes)))
                 guard !Task.isCancelled, let self else { return }
-                if ActivityMonitor.idleSeconds() < 60 { self.fire(.chat(.ambient)) }
+                if !self.chatMomentActive { self.scheduleChat(.ambient, after: 0) }
             }
         }
     }
@@ -718,25 +833,34 @@ final class Watcher {
         guard let log else { return }
         let week = Date().addingTimeInterval(-InterruptGate.dismissalMemory)
         let records = await log.recent(limit: 2000, since: week)
-        for r in records {
+        for r in records.sorted(by: { $0.ts < $1.ts }) {
             guard let reaction = r.reaction.flatMap(Reaction.init(rawValue:)), let topic = r.topic else { continue }
-            gate.record(reaction, topic: topic, at: r.ts)
+            let chat = WatchTrigger.isChatName(r.trigger)
+            if !WatchTrigger.isTipName(r.trigger) {
+                gate.record(reaction, topic: topic, channel: chat ? nil : .of(trigger: r.trigger), at: r.ts)
+            }
         }
-        companion.restore(records.filter { Date().timeIntervalSince($0.ts) < 2 * 86400 })
+        companion.restore(records)
+        tips.restore(records)
         for r in records.sorted(by: { $0.ts < $1.ts })
         where WatchTrigger.isChatName(r.trigger) && r.gate == "allowed"
             && ((r.reason ?? "").contains("[配图]") || (r.reason ?? "").contains("[image]"))
-            && ((r.reason ?? "").hasSuffix("web: ok") || (r.reason ?? "").hasSuffix("generate: ok")) {
+            && ((r.reason ?? "").contains("web: ok") || (r.reason ?? "").contains("generate: ok")) {
             imageBudget.record(r.ts)
+            if let reaction = r.reaction.flatMap(Reaction.init(rawValue:)) { imageBudget.record(reaction, at: r.ts) }
         }
         // Remember what was said recently, so a restart doesn't reset the repeat guard.
-        let window = max(configStore.config.interrupt.sameThingSeconds, configStore.config.interrupt.repeatTopicSeconds)
+        let window = max(WatcherPolicy.sameThingWindow(configStore.config.interrupt.sameThingSeconds),
+                         configStore.config.interrupt.repeatTopicSeconds)
         let restored = records.filter { $0.speak && $0.gate == "allowed" && Date().timeIntervalSince($0.ts) < window }
             .sorted { $0.ts < $1.ts }
             .map { WatcherPolicy.RecentRemark(id: $0.id, line: $0.line ?? "", topic: $0.topic ?? L10n.s("其他", "other"),
                                               urgency: $0.urgency.flatMap(Urgency.init(rawValue:)) ?? .low,
                                               reaction: $0.reaction, at: $0.ts,
-                                              isChat: WatchTrigger.isChatName($0.trigger)) }
+                                              isChat: WatchTrigger.isChatName($0.trigger),
+                                              isTip: WatchTrigger.isTipName($0.trigger),
+                                              channel: .of(trigger: $0.trigger),
+                                              duringWork: ($0.reason ?? "").contains(CompanionGate.workMarker)) }
         if recentRemarks.isEmpty { recentRemarks = Array(restored.suffix(20)) }
         await log.prune(olderThanDays: 30)
     }

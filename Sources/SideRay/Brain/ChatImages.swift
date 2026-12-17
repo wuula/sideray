@@ -244,15 +244,38 @@ enum ChatImages {
 }
 
 /// Daily picture budget for small talk (pictures are the "special" moments — keep them rare).
+/// How many pictures small talk may carry today. `perDay` (config) is only the starting point: each reply to a
+/// picture in the last three days adds one (up to twice the start), each Esc on one takes two off (down to 0, until
+/// the Esc ages out). No setting.
 struct ChatImageBudget {
     private(set) var sentAt: [Date] = []
+    private(set) var likedAt: [Date] = []
+    private(set) var dislikedAt: [Date] = []
+
+    static let memory: TimeInterval = 3 * 86400
+
+    func limit(perDay: Int, now: Date = Date()) -> Int {
+        let recent = { (d: [Date]) in d.filter { now.timeIntervalSince($0) < Self.memory }.count }
+        return min(perDay * 2, max(0, perDay + recent(likedAt) - 2 * recent(dislikedAt)))
+    }
 
     func allows(perDay: Int, now: Date = Date(), calendar: Calendar = .current) -> Bool {
-        sentAt.filter { calendar.isDate($0, inSameDayAs: now) }.count < perDay
+        sentAt.filter { calendar.isDate($0, inSameDayAs: now) }.count < limit(perDay: perDay, now: now)
     }
 
     mutating func record(_ now: Date = Date()) {
         sentAt.append(now)
         sentAt.removeAll { now.timeIntervalSince($0) > 2 * 86400 }
+    }
+
+    /// The user's reaction to a remark that came with a picture.
+    mutating func record(_ reaction: Reaction, at now: Date = Date()) {
+        switch reaction {
+        case .accepted: likedAt.append(now)
+        case .dismissed, .muted: dislikedAt.append(now)
+        case .ignored: return
+        }
+        likedAt.removeAll { now.timeIntervalSince($0) > Self.memory }
+        dislikedAt.removeAll { now.timeIntervalSince($0) > Self.memory }
     }
 }

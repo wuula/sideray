@@ -118,7 +118,8 @@ struct EchoTool: Tool {
 
     func run(_ p: ScriptedProvider, tools: [any Tool], approve: Bool = true, max: Int = 8,
              statuses: UnsafeMutablePointer<[String]>? = nil) async throws -> ToolLoop.Outcome {
-        let req = LLMRequest(model: "m", system: "s", messages: [.user("do it")])
+        var req = LLMRequest(model: "m", system: "s", messages: [.user("do it")])
+        req.tools = tools.map(\.spec)
         return try await ToolLoop.run(provider: p, request: req, registry: ToolRegistry(builtins: tools),
                                       context: ToolContext(config: ActionsConfig()), maxIterations: max,
                                       callbacks: .init(onTool: { statuses?.pointee.append($0) }, approve: { _, _ in approve }))
@@ -164,6 +165,16 @@ struct EchoTool: Tool {
         #expect(results.count == 2)
         if case .toolResult(_, let c, let e) = results[0] { #expect(e && c.hasPrefix("INVALID_JSON")) }
         if case .toolResult(_, let c, let e) = results[1] { #expect(e && c.contains("没有这个工具")) }
+    }
+
+    /// A tool the turn didn't offer (actions off) isn't run even if the model names it.
+    @Test func toolsNotOfferedThisTurnAreRefused() async throws {
+        let p = ScriptedProvider([[.toolCall(id: "a", name: "echo", inputJSON: #"{"text":"x"}"#), toolStop], [.textDelta("x"), done]])
+        let req = LLMRequest(model: "m", system: "s", messages: [.user("do it")])
+        let out = try await ToolLoop.run(provider: p, request: req, registry: ToolRegistry(builtins: [EchoTool(risk: .safe)]),
+                                         context: ToolContext(config: ActionsConfig()), maxIterations: 4, callbacks: .init())
+        guard case .toolResult(_, let c, let e) = out.messages[1].content[0] else { Issue.record("no result"); return }
+        #expect(e && c.contains("没有这个工具"))
     }
 
     @Test func iterationCapStopsRunawayLoops() async throws {
@@ -275,11 +286,110 @@ struct EchoTool: Tool {
         let tools = await client.tools
         #expect(tools.map(\.name) == ["echo", "delete_all"])          // pagination followed
         #expect(tools[0].readOnly && tools[1].destructive)
-        let (text, err) = await client.callTool("echo", argumentsJSON: #"{"text":"你好"}"#)
-        #expect(text == "echo: 你好" && !err)
-        let (t2, e2) = await client.callTool("delete_all", argumentsJSON: "{}")
-        #expect(t2 == "refused" && e2)
+        let r1 = await client.callTool("echo", argumentsJSON: #"{"text":"你好"}"#)
+        #expect(r1.text == "echo: 你好" && !r1.isError)
+        let r2 = await client.callTool("delete_all", argumentsJSON: "{}")
+        #expect(r2.text == "refused" && r2.isError)
         await client.close()
+    }
+
+    /// Lazy hub: first launch connects to learn tools and caches them; the next launch stays disconnected
+    /// until a call, and an idle server is dropped again.
+    @MainActor @Test func hubCachesToolsAndConnectsOnDemand() async throws {
+        let script = try scriptURL()
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-cache-\(UUID().uuidString).json")
+        let servers = ["mock": MCPServerConfig(command: "python3", args: [script.path], trust: .auto)]
+
+        let first = MCPHub(cacheURL: cache, idleTimeout: .milliseconds(300))
+        first.apply(servers)
+        for _ in 0..<100 where first.tools.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(first.tools.map(\.info.name) == ["delete_all", "echo"])
+        #expect(FileManager.default.fileExists(atPath: cache.path))
+        for _ in 0..<40 where !first.isConnected.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(first.isConnected.isEmpty)                         // idled out
+        first.shutdown()
+
+        let second = MCPHub(cacheURL: cache, idleTimeout: .seconds(60))
+        second.apply(servers)
+        #expect(second.tools.count == 2 && second.isConnected.isEmpty)   // from cache, nothing launched
+        let r = await second.call(server: "mock", tool: "echo", argumentsJSON: #"{"text":"hi"}"#)
+        #expect(r.text == "echo: hi" && second.isConnected == ["mock"])
+        second.shutdown()
+
+        // Launch details changed → cache miss (a different fingerprint).
+        var moved = servers["mock"]!
+        moved.args = [script.path, "--x"]
+        #expect(MCPHub.fingerprint(moved) != MCPHub.fingerprint(servers["mock"]!))
+        moved.trust = .ask
+        #expect(MCPHub.fingerprint(MCPServerConfig(command: "python3", args: [script.path, "--x"])) == MCPHub.fingerprint(moved))
+    }
+
+    @MainActor @Test func hubFiltersBySearchToolTrustAndAssumeReadOnly() async throws {
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-cache-\(UUID().uuidString).json")
+        let rw = MCPToolInfo(name: "ask_question", description: "", schemaJSON: "{}", readOnly: false, destructive: false)
+        let search = MCPToolInfo(name: "web_search", description: "", schemaJSON: #"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#, readOnly: true, destructive: false)
+        var wiki = MCPServerConfig(url: "https://example.com/wiki")
+        wiki.trust = .readonly
+        let s = MCPServerConfig(url: "https://example.com/s")
+        let entries = ["wiki": MCPHub.CacheEntry(fingerprint: MCPHub.fingerprint(wiki), tools: [rw]),
+                       "s": MCPHub.CacheEntry(fingerprint: MCPHub.fingerprint(s), tools: [search, rw])]
+        try JSONEncoder().encode(entries).write(to: cache)
+
+        let hub = MCPHub(cacheURL: cache)
+        hub.apply(["wiki": wiki, "s": s], searchTool: "s/web_search")
+        #expect(hub.tools.map { "\($0.server)/\($0.info.name)" } == ["s/ask_question"])   // readonly drops unannotated; search tool hidden
+        #expect(hub.searchCandidates == ["s/web_search"])
+        wiki.assumeReadOnly = true
+        hub.apply(["wiki": wiki, "s": s], searchTool: nil)
+        #expect(hub.tools.map { "\($0.server)/\($0.info.name)" } == ["s/ask_question", "s/web_search", "wiki/ask_question"])
+        #expect(hub.tools.first { $0.server == "wiki" }?.isSafe == true)
+        #expect(hub.tools.first { $0.info.name == "ask_question" && $0.server == "s" }?.isSafe == false)
+        #expect(hub.isConnected.isEmpty)
+
+        // Actions off: only tools that run without asking are offered.
+        let reg = ToolRegistry(builtins: [])
+        reg.mcp = hub
+        #expect(reg.offeredMCP(actions: false).map(\.server) == ["s", "wiki"])
+        #expect(reg.offeredMCP(actions: true).count == 3)
+        hub.shutdown()
+    }
+
+    @Test func rateLimitFlagInMeta() {
+        #expect(MCPClient.isRateLimited(["ai.exa/rateLimited": true]))
+        #expect(MCPClient.isRateLimited(["x/rate_limited": true]))
+        #expect(!MCPClient.isRateLimited(["ai.exa/rateLimited": false]))
+        #expect(!MCPClient.isRateLimited(nil))
+        let r = MCPClient.toolResult(["content": [["type": "text", "text": "slow down"]], "_meta": ["ai.exa/rateLimited": true]])
+        #expect(r.rateLimited && r.isError)
+        #expect(!MCPClient.toolResult(["content": [["type": "text", "text": "ok"]]]).rateLimited)
+    }
+
+    @Test func findToolRanksByKeywords() {
+        let tools = [("mcp__gh__create_issue", "Create a GitHub issue"), ("mcp__cal__list_events", "列出日历事件"),
+                     ("mcp__gh__search_code", "Search code in a repo")]
+        #expect(MCPFindTool.rank("github issue", in: tools).first == "mcp__gh__create_issue")
+        #expect(MCPFindTool.rank("日历", in: tools) == ["mcp__cal__list_events"])
+        #expect(MCPFindTool.rank("weather", in: tools).isEmpty)
+        #expect(MCPCallTool.arguments(["arguments": #"{"a":1}"#])["a"] as? Int == 1)
+        #expect(MCPCallTool.arguments(["arguments": ["b": "x"]])["b"] as? String == "x")
+    }
+
+    @MainActor @Test func manyMCPToolsGoThroughFindAndCall() throws {
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-cache-\(UUID().uuidString).json")
+        let cfg = MCPServerConfig(url: "https://example.com/big", trust: .readonly)
+        let many = (0..<20).map { MCPToolInfo(name: "t\($0)", description: "", schemaJSON: "{}", readOnly: true, destructive: false) }
+        try JSONEncoder().encode(["big": MCPHub.CacheEntry(fingerprint: MCPHub.fingerprint(cfg), tools: many)]).write(to: cache)
+        let hub = MCPHub(cacheURL: cache)
+        hub.apply(["big": cfg])
+        let reg = ToolRegistry(builtins: [])
+        reg.mcp = hub
+        #expect(reg.specs(actions: false, web: false).map(\.name) == ["mcp_find", "mcp_call"])
+        let few = ToolRegistry(builtins: [])
+        let small = MCPHub(cacheURL: cache)
+        small.apply([:])
+        few.mcp = small
+        #expect(few.specs(actions: false, web: true).map(\.name) == ["web_search", "fetch_page"])
+        hub.shutdown()
     }
 
     @Test func launchFailureIsReported() async throws {

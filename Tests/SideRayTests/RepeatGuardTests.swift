@@ -47,13 +47,25 @@ import Testing
     }
 
     @Test func numbersInPromptMatchListedOrder() {
-        let all = (1...9).map { remark(Int64($0), "第\($0)条", topic: "t\($0)", minutesAgo: Double(20 - $0)) }
+        let all = (1...13).map { remark(Int64($0), "第\($0)条", topic: "t\($0)", minutesAgo: Double(24 - $0)) }
         let listed = WatcherPolicy.listed(all, window: 1800, now: now)
         #expect(listed.count == WatcherPolicy.maxListedRemarks && listed.first?.id == 4)
         let m = WatcherPolicy.userMessage(trigger: .heartbeat, context: "", recentRemarks: listed, now: now)
-        #expect(m.contains("#1 · 16 分钟前 · 未知：第4条") && m.contains("#6 · 11 分钟前 · 未知：第9条"))
-        // sameAs 2 → the second listed remark (id 5), which is 15 minutes old.
-        #expect(block(decision(sameAs: 2), all) == "same as #2 (900s ago)")
+        #expect(m.contains("#1 · 20 分钟前 · 未知：第4条") && m.contains("#10 · 11 分钟前 · 未知：第13条"))
+        // sameAs 2 → the second listed remark (id 5), which is 19 minutes old.
+        #expect(block(decision(sameAs: 2), all) == "same as #2 (1140s ago)")
+    }
+
+    /// The real case: "two renders share one GPU" said at 2:07, Esc'd at 3:43, said again at 5:34.
+    @Test func sameThingStaysBlockedForHalfADay() {
+        let window = WatcherPolicy.sameThingWindow(1800)
+        #expect(window == 12 * 3600 && WatcherPolicy.sameThingWindow(0) == 0)
+        let all = [remark(1, "两条 colab_render 共用一张卡", topic: "渲染卡并发", minutesAgo: 110, reaction: "dismissed")]
+        let listed = WatcherPolicy.listed(all, window: window, now: now)
+        #expect(listed.count == 1)
+        #expect(WatcherPolicy.repeatBlock(decision(sameAs: 1, topic: "GPU 共用"), listed: listed, all: all,
+                                          sameThingWindow: window, topicWindow: 180, now: now) != nil)
+        #expect(WatcherPolicy.listed([remark(1, "a", topic: "t", minutesAgo: 13 * 60)], window: window, now: now).isEmpty)
     }
 
     @Test func pendingIsNewestUnresolvedRemarkWithinTenMinutes() {

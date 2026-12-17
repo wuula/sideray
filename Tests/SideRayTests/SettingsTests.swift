@@ -69,6 +69,18 @@ import Testing
         m.removeProvider(used)
         #expect(m.config.providers[used] != nil)
     }
+
+    @Test func tipsFollowTheUsageUntilChosen() throws {
+        let (store, _) = try makeStore()
+        let m = SettingsModel(store: store, state: AppState())
+        var dev = UsageProfile.fallback
+        dev.isDeveloper = true
+        #expect(m.tipsAutomatic && !m.tipsOn)
+        m.usage = { dev }
+        #expect(m.tipsAutomatic && m.tipsOn)                    // automatic: on for someone who codes
+        m.tipsOn = false
+        #expect(!m.tipsAutomatic && !m.tipsOn && m.config.watcher.tips == false)   // an explicit choice sticks
+    }
 }
 
 @Suite struct PromptOverrideTests {
@@ -156,12 +168,25 @@ import Testing
         #expect(m.config.roles.chat.fallbacks == nil && m.config.roles.watcher.fallbacks == nil)
     }
 
-    @Test func frequencyPresetsSetTheGate() throws {
+    @Test func editingExtrasKeepsTheDetectedNoThinkingField() throws {
         let m = try model()
-        m.frequency = .quiet
-        #expect(m.config.interrupt.minUrgency == .high && m.config.interrupt.maxPerHour == 3 && m.frequency == .quiet)
-        m.frequency = .active
-        #expect(m.config.interrupt.cooldownSeconds == 60 && m.frequency == .active)
+        m.config.roles.watcher.extraBody = ["reasoning_effort": .string("none")]    // what the probe found
+        m.extraParams = ["temperature": .number(0.3)]
+        #expect(m.config.roles.watcher.extraBody == ["temperature": .number(0.3), "reasoning_effort": .string("none")])
+        #expect(m.config.roles.watcher.extraBody?["thinking"] == nil)              // not both fields
+    }
+
+    @Test func apiFormatFollowsTheAddress() throws {
+        let m = try model()
+        m.mainURL = "https://api.anthropic.com/v1"
+        #expect(m.mainType == .anthropic)
+        m.mainURL = "https://generativelanguage.googleapis.com/v1beta"
+        #expect(m.mainType == .gemini)
+        m.mainURL = "https://api.deepseek.com/v1"
+        #expect(m.mainType == .openaiChat)
+        m.mainType = .openaiResponses
+        m.mainURL = "https://api.openai.com/v1"
+        #expect(m.mainType == .openaiResponses)                                    // an explicit Responses choice survives
     }
 }
 
