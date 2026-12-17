@@ -1,0 +1,83 @@
+[
+  {
+    "id": "err-port-in-use",
+    "kind": "watch",
+    "tags": ["error"],
+    "note": "真报错：端口被占用，应该说出原因或下一步",
+    "time": "2026-12-16 15:20",
+    "trigger": "error:$ npm run dev\n\n> web@0.3.0 dev\n> vite --port 3000\n\nError: listen EADDRINUSE: address already in use :::3000\n    at Server.setupListenHandle [as _listen2] (node:net:1872:16)\n    at listenInCluster (node:net:1920:12)",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "web — zsh — 120×40"},
+    "expect": {"speak": true, "say": ["3000|端口|占用|lsof|kill"]}
+  },
+  {
+    "id": "err-module-not-found",
+    "kind": "watch",
+    "tags": ["error"],
+    "note": "真报错：缺依赖",
+    "time": "2026-12-16 15:20",
+    "trigger": "error:$ python3 fetch.py\nTraceback (most recent call last):\n  File \"/Users/u/dev/tools/fetch.py\", line 3, in <module>\n    import requests\nModuleNotFoundError: No module named 'requests'",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "tools — zsh"},
+    "expect": {"speak": true, "say": ["requests|pip|安装|install|依赖|虚拟环境|venv"]}
+  },
+  {
+    "id": "err-push-rejected",
+    "kind": "watch",
+    "tags": ["error"],
+    "note": "真报错：远端有新提交，需要先拉",
+    "time": "2026-12-16 15:20",
+    "trigger": "error:$ git push origin main\nTo github.com:acme/web.git\n ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'github.com:acme/web.git'\nhint: Updates were rejected because the remote contains work that you do not have locally.",
+    "context": {"app": "iTerm2", "bundleID": "com.googlecode.iterm2", "title": "web"},
+    "expect": {"speak": true, "say": ["pull|fetch|拉|rebase|合并|远端|远程"]}
+  },
+  {
+    "id": "err-grep-count-not-error",
+    "kind": "watch",
+    "tags": ["error", "quiet"],
+    "note": "误报：用户在 grep 日志里的 ERROR 计数，不是命令出错",
+    "time": "2026-12-16 15:20",
+    "trigger": "error:$ grep -c ERROR logs/app-2026-12-15.log\n37\n$ grep ERROR logs/app-2026-12-15.log | head -3\n2026-12-15 09:12:03 ERROR [pay] upstream timeout (retry 1/3)\n2026-12-15 09:12:05 ERROR [pay] upstream timeout (retry 2/3)\n2026-12-15 09:12:09 ERROR [pay] upstream timeout (retry 3/3)",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "ops — zsh",
+                "journal": [{"ago": 12, "app": "Slack", "title": "#oncall — 昨晚支付超时排查"}, {"ago": 3, "app": "终端", "title": "ops — zsh"}]},
+    "expect": {"speak": false}
+  },
+  {
+    "id": "err-then-recovered",
+    "kind": "watch",
+    "tags": ["error", "quiet"],
+    "note": "报错之后用户已经换了正确的命令、服务起来了",
+    "time": "2026-12-16 15:20",
+    "trigger": "error:$ npm run serve\nnpm ERR! Missing script: \"serve\"\nnpm ERR! To see a list of scripts, run:\nnpm ERR!   npm run\n$ npm run start\n\n> api@2.1.0 start\n> node server.js\n\nServer listening on http://localhost:8080",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "api — zsh"},
+    "expect": {"speak": false}
+  },
+  {
+    "id": "err-test-fail-clear",
+    "kind": "watch",
+    "tags": ["error"],
+    "note": "测试失败且原因写得很清楚：期望 200 实际 401，应该指出是鉴权",
+    "time": "2026-12-16 15:20",
+    "trigger": "error:$ swift test --filter APITests\n✘ Test \"listOrders returns 200\" recorded an issue at APITests.swift:41:9: Expectation failed: (response.status → 401) == 200\n✘ Test \"listOrders returns 200\" failed after 0.214 seconds with 1 issue.\n✘ Test run with 12 tests failed after 1.02 seconds with 1 issue.",
+    "context": {"app": "Ghostty", "bundleID": "com.mitchellh.ghostty", "title": "shop-api"},
+    "expect": {"speak": true, "say": ["401|鉴权|认证|token|授权|登录"]}
+  },
+  {
+    "id": "err-tail-log-stream",
+    "kind": "watch",
+    "tags": ["error", "quiet", "radar"],
+    "note": "用户在 tail -f 看日志，新滚出来的 ERROR 是日志内容，不是命令出错（命令行在更早的文字里，由 ErrorRadar 的 before 判断）",
+    "time": "2026-12-16 15:20",
+    "trigger": "error:u@mbp api % tail -f log/production.log\n10:20:01 INFO  GET /orders 200 12ms\n10:20:03 ERROR [mailer] SMTP timeout, will retry in 30s\n10:20:04 INFO  GET /health 200 1ms",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "api — tail — 120×40"},
+    "expect": {"speak": false}
+  },
+  {
+    "id": "err-test-piped-tail",
+    "kind": "watch",
+    "tags": ["error", "radar"],
+    "note": "npm test | tail：管道第一段是测试，失败要照常提醒",
+    "time": "2026-12-16 15:20",
+    "trigger": "error:$ npm test 2>&1 | tail -8\n  ● cart › applies coupon\n\n    expect(received).toBe(expected)\n\n    Expected: 90\n    Received: 100\n\nTests: 1 failed, 41 passed, 42 total",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "shop — zsh"},
+    "expect": {"speak": true, "say": ["coupon|优惠券|折扣|90|100|cart"]}
+  }
+]

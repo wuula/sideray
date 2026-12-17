@@ -1,0 +1,54 @@
+.build/
+build/
+.swiftpm/
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+# 证书、私钥、钥匙串（发布证书私钥应在仓库外的 ~/.sideray-release/）
+*.p12
+*.pem
+*.cer
+*.key
+*.p8
+*.keychain
+*.keychain-db
+*password*.txt
+
+# 打包产物
+*.dmg
+*.dmg.sha256
+
+# 截图、录屏、自检输出、形象图片等可能含屏幕内容或个人图片的文件
+*.png
+*.jpg
+*.jpeg
+*.heic
+*.gif
+*.webp
+*.apng
+*.tif
+*.tiff
+*.mov
+*.mp4
+# 刻意提交的图片：图标，以及 scripts/make-demo.sh 用合成画面生成的演示图
+!docs/icon.png
+!docs/media/*.gif
+!docs/media/*.png
+
+# 本机数据和密钥（SIDERAY_HOME 指到仓库里时也不会被提交）
+.sideray/
+keys.json
+facts.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+.claude/settings.local.json
+
+# 开发日志和 Claude Code 说明（含本机环境和实测记录，只留在本地）
+docs/PLAN.md
+CLAUDE.md
+__pycache__/

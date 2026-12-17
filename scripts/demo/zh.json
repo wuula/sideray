@@ -1,0 +1,49 @@
+{
+  "width": 1280,
+  "fps": 12,
+  "settingsPage": "models",
+  "chat": [
+    {
+      "from": "her",
+      "source": "goal",
+      "text": "早。今天最重要的一件事是？",
+      "time": "09:05"
+    },
+    {
+      "from": "me",
+      "source": "answer",
+      "text": "把路演 PPT 做完",
+      "time": "09:05"
+    },
+    {
+      "from": "her",
+      "source": "remark",
+      "text": "react-beautiful-dnd 不支持 React 19，换成 @hello-pangea/dnd，API 一样。",
+      "time": "10:25"
+    },
+    {
+      "from": "her",
+      "source": "remark",
+      "text": "你写了“附件是终版 PPT”，但还没加附件。",
+      "time": "11:02"
+    },
+    {
+      "from": "her",
+      "source": "remark",
+      "text": "早上你说今天先把路演 PPT 做完，这已经是连着第三个视频了。",
+      "time": "14:19"
+    },
+    {
+      "from": "me",
+      "source": "question",
+      "text": "把下载里的旧安装包清掉",
+      "time": "15:10"
+    },
+    {
+      "from": "her",
+      "source": "answer",
+      "text": "清好了：删掉 3 个旧安装包（DesignTool、Editor、VPNClient），腾出 1.3 GB。PPT 和表格没动。",
+      "time": "15:11"
+    }
+  ]
+}

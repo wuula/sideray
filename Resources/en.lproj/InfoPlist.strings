@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "SideRay needs microphone access to hear you when you hold the push-to-talk key.";
+"NSSpeechRecognitionUsageDescription" = "SideRay transcribes your voice on-device.";
+"NSAppleEventsUsageDescription" = "SideRay uses AppleScript to control other apps when you ask it to.";

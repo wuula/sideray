@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.sideray.app</string>
+    <key>CFBundleName</key>
+    <string>SideRay</string>
+    <key>CFBundleDisplayName</key>
+    <string>SideRay</string>
+    <key>CFBundleExecutable</key>
+    <string>SideRay</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>26.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+    </array>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>SideRay needs microphone access to hear you when you hold the push-to-talk key.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>SideRay transcribes your voice on-device.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <!-- Provider base URLs are user-configured (plain-HTTP relays, LAN IPs, local Ollama/MLX).
+             Do NOT add NSAllowsLocalNetworking (or the …ForMedia / …InWebContent keys): when any of them is
+             present, macOS ignores NSAllowsArbitraryLoads and plain-HTTP public hosts fail with -1022. -->
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+    </dict>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>SideRay uses AppleScript to control other apps when you ask it to.</string>
+</dict>
+</plist>

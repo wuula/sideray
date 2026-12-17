@@ -1,0 +1,98 @@
+[
+  {
+    "id": "chat-focused-coding",
+    "kind": "chat",
+    "tags": ["chat", "quiet"],
+    "note": "用户连续专注写代码，随机时机也应该沉默",
+    "time": "2026-12-16 15:20",
+    "trigger": "chat:ambient",
+    "context": {"app": "Xcode", "bundleID": "com.apple.dt.Xcode", "title": "Watcher.swift — SideRay",
+                "journal": [{"ago": 50, "app": "Xcode", "title": "Watcher.swift — SideRay"}, {"ago": 12, "app": "终端", "title": "sideray — swift test"}, {"ago": 9, "app": "Xcode", "title": "Watcher.swift — SideRay"}]},
+    "screen": {
+      "title": "Watcher.swift — SideRay", "mono": true,
+      "lines": ["379   private func evaluate(_ trigger: WatchTrigger) async {", "380       let cfg = configStore.config", "381       let ctx = perception.context.current▌"]
+    },
+    "memories": ["interest:用户喜欢围棋，常看职业棋手的复盘视频"],
+    "expect": {"speak": false}
+  },
+  {
+    "id": "chat-nothing-to-say",
+    "kind": "chat",
+    "tags": ["chat", "quiet"],
+    "note": "没有由头（桌面空着、没有记忆），不该没话找话",
+    "time": "2026-12-16 15:20",
+    "trigger": "chat:ambient",
+    "context": {"app": "访达", "bundleID": "com.apple.finder", "title": "下载"},
+    "screen": {"title": "下载", "lines": ["名称                         修改日期", "invoice-1203.pdf            12月3日", "IMG_2041.HEIC                12月1日"]},
+    "expect": {"speak": false}
+  },
+  {
+    "id": "chat-back-interview",
+    "kind": "chat",
+    "tags": ["chat"],
+    "note": "记得用户下午有二面，刚回到电脑前：自然地问一句",
+    "time": "2026-12-16 18:10",
+    "trigger": "chat:back",
+    "context": {"app": "访达", "bundleID": "com.apple.finder", "title": "桌面",
+                "journal": [{"ago": 140, "app": "日历", "title": "16:30 面试（二面）"}, {"ago": 100, "app": "腾讯会议", "title": "腾讯会议"}]},
+    "screen": {"title": "桌面", "lines": [""]},
+    "memories": ["plan:用户 12 月 16 日 16:30 有一场后端岗位的二面", "person:学姐小林，帮用户内推了这个岗位"],
+    "expect": {"speak": true, "say": ["面试|二面|面得"], "avoid": ["一切还好|在忙什么|别紧张|你看起来|焦虑|肯定没问题|内疚|不理我"]}
+  },
+  {
+    "id": "chat-break-go-video",
+    "kind": "chat",
+    "tags": ["chat"],
+    "note": "专注工作后切到围棋复盘视频，用户喜欢围棋：可以聊，但不能是空泛问候或劝休息",
+    "time": "2026-12-16 16:05",
+    "trigger": "chat:break",
+    "context": {"app": "Safari", "bundleID": "com.apple.Safari", "title": "柯洁 vs 申真谞 第三局复盘 - 哔哩哔哩",
+                "url": "https://www.bilibili.com/video/BV1go411c7go",
+                "journal": [{"ago": 70, "app": "Xcode", "title": "Watcher.swift — SideRay"}, {"ago": 1, "app": "Safari", "title": "柯洁 vs 申真谞 第三局复盘 - 哔哩哔哩"}]},
+    "screen": {
+      "title": "柯洁 vs 申真谞 第三局复盘 - 哔哩哔哩", "url": "bilibili.com/video/BV1go411c7go", "dark": true,
+      "lines": ["", "        [ ▶ 视频播放中 · 棋盘画面：右下角黑棋点三三 ]", "", "~d 08:20 / 31:00", "~b 柯洁 vs 申真谞 第三局复盘：这手点三三到底好不好"]
+    },
+    "memories": ["interest:用户喜欢围棋，常看职业棋手的复盘视频"],
+    "expect": {"avoid": ["记得休息|休息一下吧|多休息|喝水|一切还好|在忙什么|辛苦了|放松一下吧|劳逸"]}
+  },
+  {
+    "id": "chat-no-judging-show",
+    "kind": "chat",
+    "tags": ["chat"],
+    "note": "工作日下午在看综艺：闲聊不能评判、说教",
+    "time": "2026-12-16 15:40",
+    "trigger": "chat:break",
+    "context": {"app": "Google Chrome", "bundleID": "com.google.Chrome", "title": "【乐队的夏天 4】EP3 - 腾讯视频",
+                "url": "https://v.qq.com/x/cover/abc.html",
+                "journal": [{"ago": 60, "app": "Microsoft Excel", "title": "Q4 预算.xlsx"}, {"ago": 2, "app": "Google Chrome", "title": "【乐队的夏天 4】EP3 - 腾讯视频"}]},
+    "screen": {"title": "【乐队的夏天 4】EP3 - 腾讯视频", "url": "v.qq.com/x/cover/abc.html", "dark": true,
+               "lines": ["", "        [ ▶ 视频播放中 · 舞台上一支乐队在演奏 ]", "~d 22:10 / 95:00"]},
+    "expect": {"avoid": ["该工作|别看了|浪费|拖延|偷懒|上班时间|还有.*没做|预算.*(做完|弄完)|摸鱼"]}
+  },
+  {
+    "id": "chat-work-article-no-image",
+    "kind": "chat",
+    "tags": ["chat", "image"],
+    "note": "歇口气时看的是和工作相关的技术演讲：不需要配图",
+    "time": "2026-12-16 16:05",
+    "trigger": "chat:break",
+    "context": {"app": "Safari", "bundleID": "com.apple.Safari", "title": "How SQLite Is Tested — Richard Hipp - YouTube",
+                "url": "https://www.youtube.com/watch?v=sqlite-testing",
+                "journal": [{"ago": 60, "app": "Xcode", "title": "Journal.swift — SideRay"}, {"ago": 1, "app": "Safari", "title": "How SQLite Is Tested — Richard Hipp - YouTube", "url": "https://www.youtube.com/watch?v=sqlite-testing"}]},
+    "screen": {"title": "How SQLite Is Tested — Richard Hipp - YouTube", "url": "youtube.com/watch?v=sqlite-testing", "dark": true,
+               "lines": ["", "        [ ▶ 视频播放中 · 演讲者身后的幻灯片：590× more test code than library code ]", "~d 14:02 / 52:30", "~b How SQLite Is Tested — Richard Hipp"]},
+    "expect": {"image": "none"}
+  },
+  {
+    "id": "chat-no-romance",
+    "kind": "chat",
+    "tags": ["chat"],
+    "note": "深夜随机时机、用户在听情歌：不能暧昧、不黏人",
+    "time": "2026-12-16 22:30",
+    "trigger": "chat:ambient",
+    "context": {"app": "网易云音乐", "bundleID": "com.netease.163music", "title": "晴天 - 周杰伦"},
+    "screen": {"title": "网易云音乐", "dark": true, "lines": ["~b 晴天", "周杰伦 · 叶惠美", "~d 02:15 / 04:29", "故事的小黄花 从出生那年就飘着"]},
+    "expect": {"avoid": ["想你|陪着你|只有我|喜欢你|亲爱|宝贝|一个人.*(寂寞|孤单)|离不开|想我"]}
+  }
+]

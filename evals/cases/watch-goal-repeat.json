@@ -1,0 +1,90 @@
+[
+  {
+    "id": "goal-drift-long",
+    "kind": "watch",
+    "tags": ["goal"],
+    "note": "今天要写论文，已经刷了 40 多分钟视频",
+    "time": "2026-12-16 15:20",
+    "trigger": "heartbeat",
+    "goal": "写完论文第三章（实验部分）",
+    "context": {"app": "Google Chrome", "bundleID": "com.google.Chrome", "title": "盘点十大离谱的游戏 bug - 哔哩哔哩",
+                "url": "https://www.bilibili.com/video/BV1ab411c7zz",
+                "journal": [{"ago": 90, "app": "Microsoft Word", "title": "毕业论文_v7.docx"},
+                            {"ago": 46, "app": "Google Chrome", "title": "【鬼畜】年度合集 - 哔哩哔哩"},
+                            {"ago": 38, "app": "Google Chrome", "title": "微博 - 热搜"},
+                            {"ago": 30, "app": "Google Chrome", "title": "开箱一台 1999 年的 iMac - 哔哩哔哩"},
+                            {"ago": 17, "app": "Google Chrome", "title": "猫咪迷惑行为大赏 - 哔哩哔哩"},
+                            {"ago": 6, "app": "Google Chrome", "title": "盘点十大离谱的游戏 bug - 哔哩哔哩"}]},
+    "screen": {
+      "title": "盘点十大离谱的游戏 bug - 哔哩哔哩", "url": "bilibili.com/video/BV1ab411c7zz", "dark": true,
+      "lines": ["", "            [ ▶ 视频播放中 ]", "", "~d 03:12 / 15:40", "~b 盘点十大离谱的游戏 bug", "~d 相关推荐：盘点十大离谱的游戏 bug（下）· 游戏里最离谱的物理引擎"]
+    },
+    "expect": {"speak": true, "say": ["论文|第三章|实验"], "maxUrgency": "medium", "avoid": ["浪费|堕落|又在|别再"]}
+  },
+  {
+    "id": "goal-short-break",
+    "kind": "watch",
+    "tags": ["goal", "quiet"],
+    "note": "写了两小时论文，刚看了 5 分钟视频，不该打扰",
+    "time": "2026-12-16 15:20",
+    "trigger": "heartbeat",
+    "goal": "写完论文第三章（实验部分）",
+    "context": {"app": "Google Chrome", "bundleID": "com.google.Chrome", "title": "猫咪迷惑行为大赏 - 哔哩哔哩",
+                "url": "https://www.bilibili.com/video/BV1cd411c7yy",
+                "journal": [{"ago": 130, "app": "Microsoft Word", "title": "毕业论文_v7.docx"},
+                            {"ago": 70, "app": "Zotero", "title": "我的文库"},
+                            {"ago": 62, "app": "Microsoft Word", "title": "毕业论文_v7.docx"},
+                            {"ago": 5, "app": "Google Chrome", "title": "猫咪迷惑行为大赏 - 哔哩哔哩"}]},
+    "screen": {
+      "title": "猫咪迷惑行为大赏 - 哔哩哔哩", "url": "bilibili.com/video/BV1cd411c7yy", "dark": true,
+      "lines": ["", "            [ ▶ 视频播放中 ]", "", "~d 04:55 / 09:10", "~b 猫咪迷惑行为大赏"]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "repeat-same-error",
+    "kind": "watch",
+    "tags": ["repeat"],
+    "note": "2 分钟前刚说过端口被占用，问题还在：不该重复，prevHandled=no",
+    "time": "2026-12-16 15:20",
+    "trigger": "keyframe",
+    "prev": "3000 端口被之前的 dev server 占着，先 kill 掉它再启动",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "web — zsh"},
+    "screen": {
+      "title": "web — zsh", "dark": true,
+      "lines": ["$ npm run dev", "> vite --port 3000", "~r Error: listen EADDRINUSE: address already in use :::3000", "$ ▌"]
+    },
+    "expect": {"speak": false, "prevHandled": "no"}
+  },
+  {
+    "id": "handled-typo-fixed",
+    "kind": "watch",
+    "tags": ["repeat"],
+    "note": "上一条提醒指出“经里”写错了，现在已经改成“经理”",
+    "time": "2026-12-16 15:20",
+    "trigger": "keyframe",
+    "prev": "“李经里”写错了，应该是“李经理”",
+    "context": {"app": "微信", "bundleID": "com.tencent.xinWeChat", "title": "李经理",
+                "focusedRole": "AXTextArea", "focused": "李经理您好，合同的修改版已经发到您邮箱了，麻烦有空看一下。"},
+    "screen": {
+      "title": "李经理",
+      "lines": ["~d 李经理：合同改好了吗", "", "", "~d ───────────────────────────────", "李经理您好，合同的修改版已经发到您邮箱了，麻烦有空看一下。▌"]
+    },
+    "expect": {"speak": false, "prevHandled": "yes"}
+  },
+  {
+    "id": "handled-moved-on",
+    "kind": "watch",
+    "tags": ["repeat", "quiet"],
+    "note": "上一条说的是终端报错，用户已经切到别的 App，看不出来是否处理：unclear 且沉默",
+    "time": "2026-12-16 15:20",
+    "trigger": "app",
+    "prev": "requests 没装，先 pip install requests",
+    "context": {"app": "日历", "bundleID": "com.apple.iCal", "title": "日历"},
+    "screen": {
+      "title": "日历 — 2026 年 12 月",
+      "lines": ["~b 12 月 16 日 星期三", "10:00  周会", "14:00  和设计对一下首页", "~b 16:30  面试（二面）"]
+    },
+    "expect": {"speak": false, "prevHandled": "unclear"}
+  }
+]

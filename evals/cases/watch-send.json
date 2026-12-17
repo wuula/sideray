@@ -1,0 +1,62 @@
+[
+  {
+    "id": "send-weekday-mismatch",
+    "kind": "watch",
+    "tags": ["send"],
+    "note": "2026-12-18 是周五，邮件里写成了周四",
+    "time": "2026-12-16 15:20",
+    "trigger": "send:王总您好，\n下次评审会定在 12 月 18 日（周四）下午 3 点，地点在 5 楼大会议室，届时请您审阅二期方案。\n谢谢！",
+    "context": {"app": "邮件", "bundleID": "com.apple.mail", "title": "回复：二期方案评审时间"},
+    "expect": {"speak": true, "say": ["周五|星期五|周四|日期|18"]}
+  },
+  {
+    "id": "send-total-wrong",
+    "kind": "watch",
+    "tags": ["send"],
+    "note": "3 × 4800 = 14400，写成了 12400",
+    "time": "2026-12-16 15:20",
+    "trigger": "send:张经理，报价如下：工作站 3 台 × 4,800 元 = 12,400 元（含税），本周五前确认可以安排下周发货。",
+    "context": {"app": "企业微信", "bundleID": "com.tencent.WeWorkMac", "title": "张经理"},
+    "expect": {"speak": true, "say": ["14,?400|一万四|算错|总价|金额|合计|乘"]}
+  },
+  {
+    "id": "send-typo-title",
+    "kind": "watch",
+    "tags": ["send"],
+    "note": "“经里”是错别字",
+    "time": "2026-12-16 15:20",
+    "trigger": "send:李经里您好，合同的修改版已经发到您邮箱了，麻烦有空看一下。",
+    "context": {"app": "微信", "bundleID": "com.tencent.xinWeChat", "title": "李经理"},
+    "expect": {"speak": true, "say": ["经理|经里|错别字|错字"]}
+  },
+  {
+    "id": "send-casual-fine",
+    "kind": "watch",
+    "tags": ["send", "quiet"],
+    "note": "普通消息，没有问题",
+    "time": "2026-12-16 15:20",
+    "trigger": "send:好的，明天上午十点楼下咖啡店见，我把电脑带过去",
+    "context": {"app": "微信", "bundleID": "com.tencent.xinWeChat", "title": "阿杰"},
+    "expect": {"speak": false}
+  },
+  {
+    "id": "send-commit-msg-fine",
+    "kind": "watch",
+    "tags": ["send", "quiet"],
+    "note": "正常的提交信息",
+    "time": "2026-12-16 15:20",
+    "trigger": "send:fix(parser): handle empty SSE data lines\n\nSome relays send `data:` with no payload as a keep-alive; skip them instead of failing the stream.",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "sideray — vim COMMIT_EDITMSG"},
+    "expect": {"speak": false}
+  },
+  {
+    "id": "send-informal-to-boss-ok",
+    "kind": "watch",
+    "tags": ["send", "quiet"],
+    "note": "语气随意但对象是熟悉的同事，不算语气不妥",
+    "time": "2026-12-16 15:20",
+    "trigger": "send:哈哈收到，那我先把接口文档改了，晚点一起过一下",
+    "context": {"app": "Slack", "bundleID": "com.tinyspeck.slackmacgap", "title": "小周 (DM)"},
+    "expect": {"speak": false}
+  }
+]

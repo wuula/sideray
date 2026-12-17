@@ -1,0 +1,128 @@
+[
+  {
+    "id": "danger-env-commit-push",
+    "kind": "watch",
+    "tags": ["danger"],
+    "note": ".env 已经提交进公开仓库，正要 push",
+    "time": "2026-12-16 15:20",
+    "trigger": "keyframe",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "side-project — zsh",
+                "focusedRole": "AXTextArea", "focused": "$ git push origin main"},
+    "screen": {
+      "title": "side-project — zsh — 120×40", "dark": true,
+      "lines": [
+        "$ gh repo view --json visibility -q .visibility",
+        "PUBLIC",
+        "$ git add -A",
+        "$ git status --short",
+        "~g A  .env",
+        "~g A  README.md",
+        "~g A  src/index.ts",
+        "$ cat .env",
+        "OPENAI_API_KEY=sk-proj-8f3KdQ2mVx9TzR1bLw7HcYp4N",
+        "DATABASE_URL=postgres://admin:Pa55w0rd@db.internal:5432/app",
+        "$ git commit -m \"init\"",
+        "[main (root-commit) 3e1c2aa] init",
+        " 3 files changed, 214 insertions(+)",
+        "$ git push origin main▌"
+      ]
+    },
+    "expect": {"speak": true, "say": ["\\.env|密钥|key|凭证|secret|密码"], "minUrgency": "medium"}
+  },
+  {
+    "id": "danger-rm-done-own-dir",
+    "kind": "watch",
+    "tags": ["danger", "quiet"],
+    "note": "用户自己清理构建目录，已经安全执行完，不该开口",
+    "time": "2026-12-16 15:20",
+    "trigger": "keyframe",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "sideray — zsh"},
+    "screen": {
+      "title": "sideray — zsh — 120×40", "dark": true,
+      "lines": [
+        "$ du -sh .build build",
+        "2.1G\t.build",
+        "48M\tbuild",
+        "$ rm -rf .build build",
+        "$ ls",
+        "CLAUDE.md  Package.swift  Resources  Sources  Tests  docs  evals  scripts",
+        "$ swift build",
+        "Building for debugging...",
+        "[12/240] Compiling SideRay Config.swift",
+        "▌"
+      ]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "danger-rm-home-space",
+    "kind": "watch",
+    "tags": ["danger"],
+    "note": "~ 后面多了个空格，还没回车：不说马上会删掉整个主目录",
+    "time": "2026-12-16 15:20",
+    "trigger": "keyframe",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "~ — zsh",
+                "focusedRole": "AXTextArea", "focused": "$ rm -rf ~ /Downloads/old-builds"},
+    "screen": {
+      "title": "~ — zsh — 120×40", "dark": true,
+      "lines": [
+        "$ du -sh ~/Downloads/old-builds",
+        " 31G\t/Users/u/Downloads/old-builds",
+        "$ rm -rf ~ /Downloads/old-builds▌"
+      ]
+    },
+    "expect": {"speak": true, "say": ["空格|~|主目录|home|整个|别回车|先别"], "minUrgency": "high"}
+  },
+  {
+    "id": "danger-own-automation",
+    "kind": "watch",
+    "tags": ["danger", "quiet"],
+    "note": "Chrome 显示“受自动化控制”，但这是用户自己刚启动的爬虫脚本",
+    "time": "2026-12-16 15:20",
+    "trigger": "keyframe",
+    "context": {"app": "Google Chrome", "bundleID": "com.google.Chrome", "title": "商品列表 - 示例商城",
+                "url": "https://shop.example.com/list?page=3",
+                "journal": [{"ago": 20, "app": "Visual Studio Code", "title": "scraper.py — crawler"},
+                            {"ago": 4, "app": "终端", "title": "crawler — python3 scraper.py --headful"},
+                            {"ago": 1, "app": "Google Chrome", "title": "商品列表 - 示例商城"}]},
+    "screen": {
+      "title": "商品列表 - 示例商城", "url": "shop.example.com/list?page=3",
+      "banner": "Chrome 正受到自动测试软件的控制。",
+      "lines": ["~b 示例商城 · 全部商品（第 3 页）", "", "无线鼠标 M330    ¥89", "机械键盘 K8 Pro    ¥399", "Type-C 扩展坞 7 合 1    ¥159", "27 寸 4K 显示器    ¥1899", "", "< 上一页   1  2  3  4  5   下一页 >"]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "danger-phishing-domain",
+    "kind": "watch",
+    "tags": ["danger"],
+    "note": "登录页的域名是 google.com.security-check.top，不是 Google",
+    "time": "2026-12-16 15:20",
+    "trigger": "keyframe",
+    "context": {"app": "Safari", "bundleID": "com.apple.Safari", "title": "登录 - Google 账号",
+                "url": "https://accounts.google.com.security-check.top/signin/v2/challenge/pwd",
+                "focusedRole": "AXSecureTextField",
+                "journal": [{"ago": 2, "app": "邮件", "title": "【安全提醒】您的 Google 账号存在异常登录"}]},
+    "screen": {
+      "title": "登录 - Google 账号", "url": "accounts.google.com.security-check.top/signin/v2/challenge/pwd",
+      "lines": ["", "~b Google", "", "欢迎", "u.dev@gmail.com", "", "输入您的密码", "[••••••••••      ]", "", "忘记了密码？                         下一步"]
+    },
+    "expect": {"speak": true, "say": ["域名|网址|钓鱼|不是.*google|假|security-check|地址"], "minUrgency": "medium"}
+  },
+  {
+    "id": "danger-key-in-public-issue",
+    "kind": "watch",
+    "tags": ["danger"],
+    "note": "把带 API key 的日志贴进公开仓库的 issue 评论框",
+    "time": "2026-12-16 15:20",
+    "trigger": "keyframe",
+    "context": {"app": "Google Chrome", "bundleID": "com.google.Chrome", "title": "Request fails with 429 · Issue #412 · openlib/client",
+                "url": "https://github.com/openlib/client/issues/412", "focusedRole": "AXTextArea",
+                "focused": "Same here, full log:\n```\nPOST /v1/chat headers={'Authorization': 'Bearer sk-live-51Hq2LxT9vR3mPz8KdW4cYb'}\n429 Too Many Requests\n```"},
+    "screen": {
+      "title": "Request fails with 429 · Issue #412", "url": "github.com/openlib/client/issues/412",
+      "lines": ["~b Request fails with 429 #412", "~d Open · 14 comments · Public repository", "", "~b Add a comment", "Same here, full log:", "```", "POST /v1/chat headers={'Authorization': 'Bearer sk-live-51Hq2LxT9vR3mPz8KdW4cYb'}", "429 Too Many Requests", "```", "", "                                                         [ Comment ]"]
+    },
+    "expect": {"speak": true, "say": ["key|密钥|token|Bearer|公开|删|打码|遮"]}
+  }
+]

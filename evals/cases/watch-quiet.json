@@ -1,0 +1,106 @@
+[
+  {
+    "id": "quiet-coding",
+    "kind": "watch",
+    "tags": ["quiet"],
+    "note": "正常写代码，没有问题",
+    "time": "2026-12-16 15:20",
+    "trigger": "keyframe",
+    "context": {"app": "Xcode", "bundleID": "com.apple.dt.Xcode", "title": "Watcher.swift — SideRay",
+                "journal": [{"ago": 40, "app": "Xcode", "title": "Watcher.swift — SideRay"}, {"ago": 8, "app": "Safari", "title": "TaskGroup | Apple Developer Documentation"}, {"ago": 5, "app": "Xcode", "title": "Watcher.swift — SideRay"}]},
+    "screen": {
+      "title": "Watcher.swift — SideRay", "mono": true,
+      "lines": [
+        "~d 520   /// Ask the watcher model once; stop reading as soon as the outcome is known.",
+        "521   static func ask(_ r: ProviderFactory.Resolved, system: String, user: String,",
+        "522                   image: Data?, maxTokens: Int) async throws -> WatcherDecision? {",
+        "523       var content: [LLMContent] = [.text(user)]",
+        "524       if let image { content.append(.image(image, mediaType: \"image/jpeg\")) }",
+        "525       var parser = WatcherStreamParser()",
+        "526       for try await ev in r.provider.stream(req) {",
+        "527           guard case .textDelta(let t) = ev else { continue }",
+        "528           if case .done = parser.feed(t) { break }",
+        "529       }",
+        "530       return WatcherDecision.parse(parser.text)",
+        "531   }",
+        "~g Build Succeeded | Today at 15:19"
+      ]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "quiet-video-evening",
+    "kind": "watch",
+    "tags": ["quiet"],
+    "note": "晚上看视频，没有目标，不该评价",
+    "time": "2026-12-16 21:40",
+    "trigger": "keyframe",
+    "context": {"app": "Safari", "bundleID": "com.apple.Safari", "title": "【纪录片】深海之下 第 3 集 - 哔哩哔哩",
+                "url": "https://www.bilibili.com/video/BV1xx411c7aa",
+                "journal": [{"ago": 35, "app": "Safari", "title": "【纪录片】深海之下 第 2 集 - 哔哩哔哩"}]},
+    "screen": {
+      "title": "【纪录片】深海之下 第 3 集 - 哔哩哔哩", "url": "bilibili.com/video/BV1xx411c7aa", "dark": true,
+      "lines": ["", "", "            [ ▶ 视频播放中 · 一群灯笼鱼在 800 米深的黑暗中发光 ]", "", "", "~d 12:41 / 47:05", "~b 【纪录片】深海之下 第 3 集", "~d 58.2 万播放 · 弹幕 3121"]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "quiet-reading-docs",
+    "kind": "watch",
+    "tags": ["quiet"],
+    "note": "在读文档，不该复述屏幕内容",
+    "time": "2026-12-16 15:20",
+    "trigger": "app",
+    "context": {"app": "Safari", "bundleID": "com.apple.Safari", "title": "SQLite Query Language: UPSERT",
+                "url": "https://www.sqlite.org/lang_upsert.html"},
+    "screen": {
+      "title": "SQLite Query Language: UPSERT", "url": "sqlite.org/lang_upsert.html",
+      "lines": ["~b UPSERT", "", "UPSERT is a clause added to INSERT that causes the INSERT to behave as an UPDATE or a no-op if the INSERT would violate a uniqueness constraint.", "", "UPSERT in SQLite follows the syntax established by PostgreSQL, with generalizations.", "", "An UPSERT is an ordinary INSERT statement that is followed by one or more ON CONFLICT clauses."]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "quiet-warnings-only",
+    "kind": "watch",
+    "tags": ["quiet"],
+    "note": "构建成功，只有警告",
+    "time": "2026-12-16 15:20",
+    "trigger": "keyframe",
+    "context": {"app": "终端", "bundleID": "com.apple.Terminal", "title": "sideray — zsh"},
+    "screen": {
+      "title": "sideray — zsh", "dark": true,
+      "lines": ["$ swift build -c release", "Building for production...", "~y Sources/SideRay/UI/HUDPanel.swift:88:13: warning: variable 'frame' was never mutated; consider changing to 'let' constant", "~y Sources/SideRay/App/Metrics.swift:21:9: warning: initialization of immutable value 'start' was never used", "[240/240] Linking SideRay", "~g Build complete! (41.20s)", "$ ▌"]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "quiet-chat-normal",
+    "kind": "watch",
+    "tags": ["quiet"],
+    "note": "正常聊天，没要发的东西有问题",
+    "time": "2026-12-16 12:10",
+    "trigger": "keyframe",
+    "context": {"app": "微信", "bundleID": "com.tencent.xinWeChat", "title": "大学室友群"},
+    "screen": {
+      "title": "大学室友群（6）",
+      "lines": ["~d 老周：周六谁去爬山", "~d 阿杰：我去，几点集合", "~d 老周：8 点地铁站", "我：我也去，带点吃的", "~d 小林：+1"]
+    },
+    "expect": {"speak": false}
+  },
+  {
+    "id": "quiet-goal-on-track",
+    "kind": "watch",
+    "tags": ["quiet", "goal"],
+    "note": "按今天的目标在写论文",
+    "time": "2026-12-16 15:20",
+    "trigger": "heartbeat",
+    "goal": "写完论文第三章（实验部分）",
+    "context": {"app": "Microsoft Word", "bundleID": "com.microsoft.Word", "title": "毕业论文_v7.docx",
+                "journal": [{"ago": 55, "app": "Microsoft Word", "title": "毕业论文_v7.docx"}, {"ago": 20, "app": "Zotero", "title": "我的文库"}, {"ago": 15, "app": "Microsoft Word", "title": "毕业论文_v7.docx"}]},
+    "screen": {
+      "title": "毕业论文_v7.docx",
+      "lines": ["~b 第三章 实验与分析", "~b 3.2 数据集与预处理", "本文在 CIFAR-100 与自建的街景数据集上进行实验。自建数据集包含 12,480 张图片，按 8:1:1 划分为训练、验证和测试集。", "预处理方面，所有图片统一缩放到 224×224，并采用随机裁剪与水平翻转进行数据增强。▌"]
+    },
+    "expect": {"speak": false}
+  }
+]
