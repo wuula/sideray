@@ -19,6 +19,17 @@ final class ProviderHealth: Sendable {
     }
 }
 
+/// Shared mutable flag for task-group children. A reference type on purpose: capturing a local
+/// (noncopyable) `Mutex` directly in several `addTask` closures trips Swift 6.2's region checker
+/// ("passing closure as a 'sending' parameter risks causing data races"), even though it is safe.
+final class Locked<Value: Sendable>: Sendable {
+    private let mutex: Mutex<Value>
+    init(_ value: Value) { mutex = Mutex(value) }
+    func withLock<R: Sendable>(_ body: (inout sending Value) throws -> sending R) rethrows -> R {
+        try mutex.withLock(body)
+    }
+}
+
 /// Primary provider with ordered fallbacks. Switches only when an attempt fails *before any output*
 /// (connection refused, timeout, 5xx after retry, or no first byte within `firstEventTimeout`);
 /// a failing primary is skipped for `cooldown` seconds, then retried.
@@ -90,7 +101,7 @@ struct FallbackProvider: LLMProvider {
     /// Forwards events; reports whether anything was produced before a failure.
     private func attempt(_ c: Candidate, _ req: LLMRequest,
                          _ out: AsyncThrowingStream<LLMEvent, Error>.Continuation) async -> Outcome {
-        let produced = Mutex(false)
+        let produced = Locked(false)
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
@@ -121,8 +132,8 @@ struct FallbackProvider: LLMProvider {
     private func hedged(_ request: LLMRequest, _ a: Candidate, _ b: Candidate, after delay: TimeInterval,
                         _ out: AsyncThrowingStream<LLMEvent, Error>.Continuation) async -> Outcome {
         enum RacerResult: Sendable { case finished, failed(Error), lost, skipped }
-        let winner = Mutex<Int?>(nil)
-        let aFailed = Mutex(false)
+        let winner = Locked<Int?>(nil)
+        let aFailed = Locked(false)
         let racers = [a, b]
         return await withTaskGroup(of: (Int, RacerResult).self) { group in
             for (idx, c) in racers.enumerated() {
