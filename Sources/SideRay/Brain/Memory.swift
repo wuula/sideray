@@ -168,11 +168,13 @@ enum MemoryLogic {
             if now.timeIntervalSince(f.updatedAt) < 3 * 86400 { s += 0.2 }
             return s
         }
-        return pruned(facts, now: now, maxFacts: .max)
-            .map { ($0, score($0)) }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.updatedAt > $1.0.updatedAt }
-            .prefix(max(0, limit))
-            .map(\.0)
+        // Explicit types and a named comparator keep this chain cheap to type-check (it took ~2s as one expression).
+        let scored: [(fact: MemoryFact, score: Double)] = pruned(facts, now: now, maxFacts: .max).map { ($0, score($0)) }
+        func before(_ a: (fact: MemoryFact, score: Double), _ b: (fact: MemoryFact, score: Double)) -> Bool {
+            if a.score != b.score { return a.score > b.score }
+            return a.fact.updatedAt > b.fact.updatedAt
+        }
+        return scored.sorted(by: before).prefix(max(0, limit)).map { $0.fact }
     }
 
     static func line(_ f: MemoryFact, now: Date = Date(), calendar: Calendar = .current) -> String {

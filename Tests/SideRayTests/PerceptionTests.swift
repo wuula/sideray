@@ -132,8 +132,13 @@ enum TestImages {
     @Test func continuousMotionDefersKeyframe() {
         var d = primed()
         // Scrolling: every frame differs from the previous one.
-        let scroll: [Step] = (0..<10).map { i in
-            .frame(DHash(words: (UInt64(1) << UInt64(i * 4 + 20) | 0xFFFF, UInt64(i), 0, 0)), 3 + Double(i))
+        // Typed step by step: as one expression it exceeds Swift 6.3's type-checker time limit.
+        let scroll: [Step] = (0..<10).map { (i: Int) -> Step in
+            let shift = UInt64(i * 4 + 20)
+            let w0: UInt64 = (1 << shift) | 0xFFFF
+            let hash = DHash(words: (w0, UInt64(i), 0, 0))
+            let t: Double = 3 + Double(i)
+            return .frame(hash, t)
         }
         #expect(!run(&d, scroll).contains(true))
         #expect(run(&d, [.tick(12 + 1.3)]) == [true])   // settles once motion stops
