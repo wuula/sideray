@@ -70,5 +70,5 @@ Next:
   2. Add the two repository secrets (Settings → Secrets and variables → Actions, or with gh):
        gh secret set MACOS_CERT_P12      < "$OUT/SideRay-Release.p12.base64"
        gh secret set MACOS_CERT_PASSWORD < "$OUT/p12-password.txt"
-  3. Release: git tag v0.1.0 && git push origin v0.1.0   (the workflow builds, signs and drafts the release)
+  3. Release: git tag v0.1.0 && git push origin v0.1.0   (the workflow builds, signs and publishes the release)
 EOF

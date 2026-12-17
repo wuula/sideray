@@ -128,7 +128,7 @@ open build/SideRay.app
 <summary><b>发布（维护者）</b></summary>
 
 1. 一次性：`scripts/create-release-cert.sh` 生成固定的发布证书（私钥放在仓库外的 `~/.sideray-release/`，**务必备份**，换证书会让所有用户重新授权一次），按提示把它加到仓库的 Actions secrets：`MACOS_CERT_P12`、`MACOS_CERT_PASSWORD`。
-2. 每次发布：`git tag v0.2.0 && git push origin v0.2.0`。GitHub Actions 会测试、构建、签名、打 DMG、生成构建来源证明，并创建一个**草稿** Release，检查后点 Publish。
+2. 每次发布：`git tag v0.2.0 && git push origin v0.2.0`。GitHub Actions 会测试、构建、签名、打 DMG、生成构建来源证明，然后直接发布 Release。
 3. 本地也可以打包：`SIDERAY_SIGN_IDENTITY="SideRay Release" SIDERAY_VERSION=0.2.0 scripts/build-app.sh && scripts/make-dmg.sh`。
 
 </details>

@@ -128,7 +128,7 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for
 <summary><b>Releasing (maintainers)</b></summary>
 
 1. Once: `scripts/create-release-cert.sh` creates the fixed release certificate (private key outside the repo in `~/.sideray-release/` — **back it up**; a new certificate makes every user re-grant permissions once). Add it to the repo's Actions secrets as `MACOS_CERT_P12` and `MACOS_CERT_PASSWORD`.
-2. Each release: `git tag v0.2.0 && git push origin v0.2.0`. GitHub Actions tests, builds, signs, packages the DMG, attests build provenance and opens a **draft** release — review it, then publish.
+2. Each release: `git tag v0.2.0 && git push origin v0.2.0`. GitHub Actions tests, builds, signs, packages the DMG, attests build provenance and publishes the release.
 3. Locally: `SIDERAY_SIGN_IDENTITY="SideRay Release" SIDERAY_VERSION=0.2.0 scripts/build-app.sh && scripts/make-dmg.sh`.
 
 </details>

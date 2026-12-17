@@ -1,5 +1,5 @@
 # Push a tag like v0.2.0 → test, build, sign with the fixed "SideRay Release" certificate, package a DMG,
-# attest its provenance, and create a *draft* GitHub release (review it, then click Publish).
+# attest its provenance, and publish the GitHub release.
 #
 # Needs two repository secrets (created by scripts/create-release-cert.sh):
 #   MACOS_CERT_P12       base64 of SideRay-Release.p12
@@ -72,12 +72,12 @@ jobs:
         with:
           subject-path: build/SideRay-*.dmg
 
-      - name: Draft release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" build/SideRay-*.dmg build/SideRay-*.dmg.sha256 \
-            --draft --title "SideRay ${GITHUB_REF_NAME#v}" \
+            --title "SideRay ${GITHUB_REF_NAME#v}" \
             --notes-file .github/release-notes-header.md --generate-notes
 
       - name: Clean up keychain
