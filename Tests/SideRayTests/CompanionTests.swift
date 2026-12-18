@@ -76,13 +76,16 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
         #expect(g.currentGap(now: at(10, 2)) == 900)                    // one reply: 30 / 2
         #expect(eval(g, at(10, 16)) == .allow)
         g.record(.accepted, at: at(10, 20), calendar: cal)
-        #expect(g.currentGap(now: at(10, 21)) == 600)                   // two: 30 / 3 = floor
+        #expect(g.currentGap(now: at(10, 21)) == 600)                   // two: 30 / 3 = 10 min
         g.record(.accepted, at: at(10, 40), calendar: cal)
-        #expect(g.currentGap(now: at(10, 41)) == 600)                   // never below the floor
+        #expect(g.currentGap(now: at(10, 41)) == 450)                   // three: 30 / 4 = 7.5 min
+        g.record(.accepted, at: at(10, 42), calendar: cal)
+        g.record(.accepted, at: at(10, 44), calendar: cal)
+        #expect(g.currentGap(now: at(10, 45)) == 360)                   // four (maxWarmth): 30 / 5 = 6 min (floor 5 min)
         #expect(g.currentGap(now: at(14)) == 1800)                      // warmth fades after a few hours
-        #expect(g.dailyBudget(now: at(14), calendar: cal) == 12)        // 6 + 3×2, capped at 2×
+        #expect(g.dailyBudget(now: at(14), calendar: cal) == 16)        // 6 + 5×2, capped at 3× (18)
         #expect(g.dailyBudget(now: at(10, day: 14), calendar: cal) == 6)
-        g.record(.dismissed, at: at(10, 50), calendar: cal)              // Esc wipes the warmth
+        g.record(.dismissed, at: at(10, 50), calendar: cal)              // dismissal wipes the warmth
         #expect(g.currentGap(now: at(10, 51)) == 2 * 3600)
         #expect(g.dailyBudget(now: at(11), calendar: cal) == 6)
     }

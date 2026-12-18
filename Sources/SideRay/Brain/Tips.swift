@@ -49,6 +49,8 @@ enum TipMoments {
 /// Code-level rules for tips. The bar (minimum `value`) rises right after a tip and with recent Esc presses,
 /// and drops when the user took a recent tip up — so frequency adapts instead of being a setting.
 struct TipGate {
+    /// Explicit user pace shift (-2 = much more active … +2 = much quieter).
+    var paceOffset = 0
     private(set) var shownAt: [Date] = []
     private(set) var dismissedAt: [Date] = []
     private(set) var acceptedAt: [Date] = []
@@ -67,15 +69,38 @@ struct TipGate {
     /// Esc on a tip topic → that topic stays quiet this long.
     static let topicQuiet: TimeInterval = 86400
 
+    /// Recently accepted ≥2 tips without a newer dismissal → the user clearly welcomes tips right now.
+    private func isWarm(now: Date) -> Bool {
+        let lastDismiss = dismissedAt.filter { now.timeIntervalSince($0) < Self.dismissMemory }.max()
+        let recentAccepted = acceptedAt.filter { t in
+            now.timeIntervalSince(t) < Self.acceptMemory && (lastDismiss.map { t > $0 } ?? true)
+        }
+        return recentAccepted.count >= 2
+    }
+
+    func effectiveMinGap(now: Date = Date()) -> TimeInterval {
+        if paceOffset > 0 { return Self.minGap * Double(1 + paceOffset) }
+        if paceOffset < 0 || isWarm(now: now) { return 60 }
+        return Self.minGap
+    }
+
+    var effectiveHourlyCap: Int {
+        if paceOffset < 0 { return Self.hourlyCap + (-paceOffset) * 6 }
+        if paceOffset > 0 { return max(4, Self.hourlyCap - paceOffset * 4) }
+        return Self.hourlyCap
+    }
+
     /// Minimum `value` (1–5) a tip needs right now.
     func requiredValue(now: Date = Date()) -> Int {
         var r = Self.baseValue
-        if let last = shownAt.last, now.timeIntervalSince(last) < Self.recentWindow { r += 1 }
+        let warm = isWarm(now: now)
+        if (!warm && paceOffset == 0) || paceOffset > 0, let last = shownAt.last, now.timeIntervalSince(last) < Self.recentWindow { r += 1 }
         r += min(2, dismissedAt.filter { now.timeIntervalSince($0) < Self.dismissMemory }.count)
         if let a = acceptedAt.last, now.timeIntervalSince(a) < Self.acceptMemory,
            dismissedAt.last.map({ $0 < a }) ?? true {
             r -= 1
         }
+        r += paceOffset
         return min(5, max(2, r))
     }
 
@@ -89,9 +114,10 @@ struct TipGate {
             return .block("tip topic dismissed")
         }
         if let last = lastAnyRemark, now.timeIntervalSince(last) < Self.afterRemarkGap { return .block("just spoke") }
-        if let last = shownAt.last, now.timeIntervalSince(last) < Self.minGap { return .block("tip gap") }
-        if shownAt.filter({ now.timeIntervalSince($0) < 3600 }).count >= Self.hourlyCap {
-            return .block("hourly tip cap \(Self.hourlyCap)")
+        if let last = shownAt.last, now.timeIntervalSince(last) < effectiveMinGap(now: now) { return .block("tip gap") }
+        let cap = effectiveHourlyCap
+        if shownAt.filter({ now.timeIntervalSince($0) < 3600 }).count >= cap {
+            return .block("hourly tip cap \(cap)")
         }
         let need = requiredValue(now: now)
         if value < need { return .block("value \(value) < \(need)") }

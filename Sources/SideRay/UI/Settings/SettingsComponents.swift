@@ -50,8 +50,8 @@ struct HotkeyRecorder: View {
     }
 
     private func handle(_ e: NSEvent) {
-        if e.keyCode == 53 { stop(); return }                    // Esc
         let mods = e.modifierFlags.intersection([.control, .option, .command, .shift])
+        if e.keyCode == 53 && mods.isEmpty { stop(); return }    // plain Esc cancels
         let isFKey = (122...135).contains(e.keyCode) || [96, 97, 98, 99, 100, 101, 103, 109, 111].contains(e.keyCode)
         guard !mods.intersection([.control, .option, .command]).isEmpty || isFKey else {
             st.hint = L10n.s("至少要带 ⌃、⌥ 或 ⌘", "Include at least one of ⌃, ⌥, or ⌘"); return

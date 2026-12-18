@@ -407,7 +407,8 @@ enum ShareCurator {
     }
 
     static func ask(_ prompt: String, config: SideRayConfig) async throws -> String {
-        let r = try ProviderFactory.resolve(.chat, config: config)
+        // Use the watcher role (thinking turned off) so background curation finishes in ~2s instead of ~25s.
+        let r = try ProviderFactory.resolve(.watcher, config: config)
         let req = LLMRequest(model: r.model, system: L10n.s("你只输出 JSON。", "Output JSON only."), messages: [.user(prompt)],
                              maxTokens: 2048, effort: r.effort, extraBodyJSON: r.extraBodyJSON)
         var text = ""
@@ -451,20 +452,50 @@ enum ShareCurator {
 
 // MARK: - Delivery rules
 
-/// When a prepared card may land in the inbox. Same shape as the small-talk gate: budget + backoff.
+/// When a prepared card may be shared. Adapts dynamically like `CompanionGate`:
+/// clicking in (`.opened`) or liking (`.liked`) warms the pace up (shorter gap down to 15 min, bigger daily budget);
+/// ignoring or disliking backs off (up to 8×).
 struct ShareGate {
     var config: CompanionConfig
     private(set) var deliveredAt: [Date] = []
+    private(set) var engagedAt: [Date] = []
     private(set) var streak = 0
+
+    static let warmWindow: TimeInterval = 6 * 3600
+    static let maxWarmth = 4
+    static let gapFloorSeconds: TimeInterval = 15 * 60
+    static let budgetPerEngagement = 1
+    static let budgetCeiling = 3
 
     init(config: CompanionConfig) { self.config = config }
 
-    var currentGap: TimeInterval { config.shareGapHours * 3600 * pow(2, Double(min(streak, 3))) }
+    /// Recent clicks / likes (0…maxWarmth).
+    func warmth(now: Date = Date()) -> Int {
+        min(Self.maxWarmth, engagedAt.filter { (0..<Self.warmWindow).contains(now.timeIntervalSince($0)) }.count)
+    }
+
+    var currentGap: TimeInterval { currentGap(now: Date()) }
+
+    func currentGap(now: Date) -> TimeInterval {
+        let base = config.shareGapHours * 3600
+        guard base > 0 else { return 0 }
+        if streak > 0 {
+            return base * pow(2, Double(min(streak, 3)))
+        }
+        let warm = base / Double(1 + warmth(now: now))
+        return min(base, max(Self.gapFloorSeconds, warm))
+    }
+
+    func dailyBudget(now: Date = Date(), calendar: Calendar = .current) -> Int {
+        let base = max(1, config.sharesPerDay)
+        let engagedToday = engagedAt.filter { calendar.isDate($0, inSameDayAs: now) }.count
+        return min(base * Self.budgetCeiling, base + engagedToday * Self.budgetPerEngagement)
+    }
 
     func evaluate(now: Date = Date(), calendar: Calendar = .current) -> InterruptGate.Verdict {
         if !(config.enabled && config.sharesEnabled) { return .block("shares off") }
-        if let last = deliveredAt.last, now.timeIntervalSince(last) < currentGap { return .block("share gap") }
-        if deliveredAt.filter({ calendar.isDate($0, inSameDayAs: now) }).count >= config.sharesPerDay {
+        if let last = deliveredAt.last, now.timeIntervalSince(last) < currentGap(now: now) { return .block("share gap") }
+        if deliveredAt.filter({ calendar.isDate($0, inSameDayAs: now) }).count >= dailyBudget(now: now, calendar: calendar) {
             return .block("daily share budget")
         }
         return .allow
@@ -475,19 +506,26 @@ struct ShareGate {
         deliveredAt.removeAll { now.timeIntervalSince($0) > 2 * 86400 }
     }
 
-    mutating func record(_ r: ShareItem.Reaction) {
+    mutating func record(_ r: ShareItem.Reaction, at now: Date = Date()) {
         switch r {
-        case .opened, .liked: streak = 0
-        case .ignored: streak += 1
-        case .disliked: streak += 2
+        case .opened, .liked:
+            streak = 0
+            engagedAt.append(now)
+            engagedAt.removeAll { now.timeIntervalSince($0) > 2 * 86400 }
+        case .ignored:
+            streak += 1
+        case .disliked:
+            streak += 2
+            engagedAt.removeAll()
         }
     }
 
     mutating func restore(_ items: [ShareItem]) {
         // Chat pictures live in the inbox too, but they aren't shares (no budget, no backoff).
         for i in items.filter({ $0.deliveredAt != nil && $0.kind != .image }).sorted(by: { $0.deliveredAt! < $1.deliveredAt! }) {
-            recordDelivered(at: i.deliveredAt!)
-            if let r = i.reaction { record(r) }
+            let t = i.deliveredAt!
+            recordDelivered(at: t)
+            if let r = i.reaction { record(r, at: t) }
         }
     }
 }
@@ -548,13 +586,20 @@ final class ShareCenter: ObservableObject {
         onChange()
     }
 
+    /// Dynamic curation interval: tracks the adaptive share gap so active engagement never starves the queue.
+    func curateInterval(now: Date = Date()) -> TimeInterval {
+        let g = gate.currentGap(now: now)
+        guard g > 0 else { return 10 * 60 }
+        return min(2 * 3600, max(10 * 60, g * 0.75))
+    }
+
     /// Called on user activity (events, no polling): tidy up, deliver if it's a good moment, prepare more if low.
     func noteActivity(now: Date = Date()) {
         gate.config = configStore.config.watcher.companion
         sweep(now: now)
         guard enabled, !isPaused() else { return }
         deliverIfDue(now: now)
-        if !curating, queued.count < 2, now.timeIntervalSince(lastCurateAt ?? .distantPast) >= Self.curateInterval {
+        if !curating, queued.count < 2, now.timeIntervalSince(lastCurateAt ?? .distantPast) >= curateInterval(now: now) {
             Task { await self.curate(now: now) }
         }
     }

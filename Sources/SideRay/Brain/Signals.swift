@@ -146,6 +146,7 @@ enum SendGuard {
     ]
     static let mail: Set<String> = [
         "com.apple.mail", "com.microsoft.Outlook", "com.readdle.smartemail-Mac", "com.superhuman.electron",
+        "com.netease.macmail",
     ]
 
     static func appliesTo(_ bundleID: String) -> Bool { messaging.contains(bundleID) || mail.contains(bundleID) }

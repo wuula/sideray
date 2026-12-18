@@ -194,6 +194,37 @@ final class Watcher {
         var isTip = false
         /// Small talk can come with a picture (already fetched and stored locally).
         var image: ChatImage? = nil
+        /// Tiered delivery: normal (bubble + speech), captionOnly, or silent inbox note (unread dot).
+        var delivery: RemarkDelivery = .normal
+    }
+
+    /// Lightweight in-memory trace of recent proactive observations (both calls and pre-call skips),
+    /// powering the Settings observation inspector so users always know why she spoke or stayed quiet.
+    struct Observation: Identifiable, Sendable, Equatable {
+        enum Outcome: String, Sendable, Equatable { case spoke, silent, blocked, skipped, error }
+        let id: UUID
+        let ts: Date
+        let trigger: String
+        let app: String
+        let outcome: Outcome
+        let summary: String
+        let detail: String?
+        let latencyMs: Int?
+    }
+
+    private(set) var recentObservations: [Observation] = []
+    private static let maxObservations = 30
+    /// Non-nil when proactive watching is currently paused by the daily call/token cap.
+    private(set) var budgetPausedReason: String?
+
+    private func recordObservation(trigger: String, app: String, outcome: Observation.Outcome,
+                                   summary: String, detail: String? = nil, latencyMs: Int? = nil) {
+        recentObservations.insert(
+            Observation(id: UUID(), ts: Date(), trigger: trigger, app: app,
+                        outcome: outcome, summary: summary, detail: detail, latencyMs: latencyMs),
+            at: 0
+        )
+        if recentObservations.count > Self.maxObservations { recentObservations.removeLast() }
     }
 
     var onRemark: ((Remark) -> Void)?
@@ -212,9 +243,20 @@ final class Watcher {
     private(set) var gate: InterruptGate
     private(set) var companion: CompanionGate
     private(set) var tips = TipGate()
+    private(set) var pace = PacePreference.load()
     private var stuck = StuckDetector()
     private var pauseWork: DispatchWorkItem?
     private var lastPauseCheck: Date = .distantPast
+    private struct DeferredRemark {
+        let remark: Remark
+        let channel: InterruptGate.Channel
+        let duringWork: Bool
+        let bundleID: String
+        let expiresAt: Date
+    }
+    private var deferredRemark: DeferredRemark?
+    private var deferredWork: DispatchWorkItem?
+    private var lastInboxAt: Date?
     private var focus = FocusTracker()
     /// Work vs. leisure per site/app (owned by perception, which also learns which sites are private).
     private var leisure: LeisureLearner { perception.sites }
@@ -249,6 +291,7 @@ final class Watcher {
         gate = InterruptGate(config: configStore.config.interrupt)
         companion = CompanionGate(config: configStore.config.watcher.companion)
         log = try? InterventionLog(url: Paths.home.appendingPathComponent("interventions.sqlite"))
+        applyPace()
         Task { await self.restoreFeedback() }
         configureLive(configStore.config)
         // A site/app just turned out to be leisure while the user is on it → re-check for a "break" moment.
@@ -262,15 +305,38 @@ final class Watcher {
     func apply(config: SideRayConfig) {
         gate.config = config.interrupt
         companion.config = config.watcher.companion
+        applyPace()
         restartHeartbeat()
         restartAmbient()
         configureLive(config)
+    }
+
+    private func applyPace() {
+        gate.paceOffset = pace.offset
+        companion.paceOffset = pace.offset
+        companion.chatDuringWorkOverride = pace.chatDuringWork
+        tips.paceOffset = pace.offset
+    }
+
+    /// Apply a natural-language pace command ("多说点" / "写代码时别闲聊" …), persist it, and reschedule ambient chat.
+    @discardableResult
+    func applyPaceCommand(_ cmd: PaceCommand) -> String {
+        let reply = cmd.apply(to: &pace)
+        pace.save()
+        if cmd == .moreActive || cmd == .reset || cmd == .allowChatDuringWork {
+            companion.clearBackoff()
+        }
+        applyPace()
+        restartAmbient(force: true)
+        Metrics.log("pace_command", ["offset": pace.offset, "chatDuringWork": pace.chatDuringWork.map { $0 ? "allow" : "block" } ?? "auto"])
+        return reply
     }
 
     func setPaused(_ p: Bool) {
         paused = p
         if p {
             settleWork?.cancel(); preSendWork?.cancel(); chatWork?.cancel(); switchWork?.cancel(); pauseWork?.cancel()
+            deferredWork?.cancel(); deferredWork = nil; deferredRemark = nil
             chatDeadline = nil
             if let live { Task { await live.close() } }   // paused = nothing leaves the machine
         }
@@ -394,11 +460,21 @@ final class Watcher {
 
     private func fire(_ trigger: WatchTrigger) {
         let cfg = configStore.config
+        let ctx = perception.context.current
         let sit = situation()
+        if let budgetWhy = UsageTracker.shared.budgetBlock(maxDailyCalls: cfg.watcher.maxDailyCalls,
+                                                           maxDailyTokens: cfg.watcher.maxDailyTokens) {
+            budgetPausedReason = budgetWhy
+            Metrics.log("watcher_skip", ["trigger": trigger.name, "reason": "budget: \(budgetWhy)"])
+            recordObservation(trigger: trigger.name, app: ctx.appName, outcome: .skipped, summary: budgetWhy)
+            return
+        }
+        budgetPausedReason = nil
         let skip = WatcherPolicy.shouldCall(
             trigger, enabled: cfg.watcher.enabled, paused: paused, privacyBlocked: perception.privacy.isBlocked,
             idleSeconds: ActivityMonitor.idleSeconds(), idleStop: cfg.watcher.idleStopSeconds, inFlight: inFlight,
-            sinceLastCall: Date().timeIntervalSince(lastCallAt), minInterval: cfg.watcher.minCallIntervalSeconds,
+            sinceLastCall: Date().timeIntervalSince(lastCallAt),
+            minInterval: cfg.watcher.minCallIntervalSeconds,
             gateCouldAllow: trigger.isChat
                 ? companionVerdict(sit).allowed
                 : trigger.isTip ? tips.couldAllow(situation: sit, lastAnyRemark: lastRemarkAt)
@@ -423,6 +499,9 @@ final class Watcher {
             }
             if trigger.isPriority || trigger.isChat || trigger.isTip {
                 Metrics.log("watcher_skip", ["trigger": trigger.name, "reason": why])
+            }
+            if skip != "min interval" && skip != "in flight" && skip != "disabled" {
+                recordObservation(trigger: trigger.name, app: ctx.appName, outcome: .skipped, summary: why)
             }
             return
         }
@@ -469,9 +548,10 @@ final class Watcher {
                                              pastChats: pastChats)
         let images = ChatImages.ability(cfg)
         let picturesLeft = imageBudget.allows(perDay: cfg.watcher.companion.imagesPerDay)
-        let system = Persona.system() + "\n\n"
+        var system = Persona.system() + "\n\n"
             + (isChat ? Persona.companionInstructions(images: (images.web && picturesLeft, images.generate && picturesLeft))
                       : isTip ? Persona.tipInstructions() : Persona.watcherInstructions())
+        if let hint = pace.promptHint { system += "\n\n" + hint }
         let schema = isChat ? WatcherDecision.companionSchemaJSON : isTip ? WatcherDecision.tipSchemaJSON : WatcherDecision.schemaJSON
 
         var decision: WatcherDecision?
@@ -505,6 +585,9 @@ final class Watcher {
         } catch {
             Log.app.error("watcher call failed: \(String(describing: error), privacy: .public)")
             Metrics.log("watcher_error", ["trigger": trigger.name, "error": String(describing: error).prefix(200).description])
+            recordObservation(trigger: trigger.name, app: ctx.appName, outcome: .error,
+                              summary: String(describing: error).prefix(120).description,
+                              latencyMs: Int(Date().timeIntervalSince(start) * 1000))
             return
         }
         let latency = Int(Date().timeIntervalSince(start) * 1000)
@@ -519,6 +602,7 @@ final class Watcher {
         }
 
         var gateResult = "allowed"
+        var fallbackAction: GateFallback.Action = .drop
         if d.speak {
             let verdict: InterruptGate.Verdict = WatcherPolicy.repeatBlock(
                 d, listed: listed, all: recentRemarks, sameThingWindow: sameThing,
@@ -526,7 +610,16 @@ final class Watcher {
                 ?? (isChat ? companionVerdict(situation())
                     : isTip ? tips.evaluate(value: d.value, topic: d.topic, situation: situation(), lastAnyRemark: lastRemarkAt)
                     : gate.evaluate(urgency: d.urgency, topic: d.topic, channel: channel, situation: situation()))
-            if case .block(let why) = verdict { gateResult = "blocked: " + why }
+            if case .block(let why) = verdict {
+                fallbackAction = GateFallback.decide(
+                    blockReason: why, isChat: isChat, isTip: isTip, urgency: d.urgency,
+                    tipValue: d.value, tipRequired: tips.requiredValue(), lastInboxAt: lastInboxAt)
+                switch fallbackAction {
+                case .deferUntilPause: gateResult = "deferred: " + why
+                case .quietInbox: gateResult = "quiet_inbox: " + why
+                case .drop: gateResult = "blocked: " + why
+                }
+            }
         } else {
             gateResult = "silent"
         }
@@ -562,15 +655,87 @@ final class Watcher {
                                 "topic": d.topic, "sameAs": d.sameAs, "image": picture?.kind.rawValue ?? "-",
                                 "prevHandled": pending == nil ? "-" : d.prevHandled.rawValue,
                                 "value": isTip ? d.value : 0, "need": isTip ? tips.requiredValue() : 0])
+        let obsOutcome: Observation.Outcome = !d.speak ? .silent : (gateResult == "allowed" || gateResult.hasPrefix("quiet_inbox:") || gateResult.hasPrefix("deferred:") ? .spoke : .blocked)
+        let obsSummary = d.speak ? d.line : (logReason.isEmpty ? L10n.s("保持沉默", "Stayed silent") : logReason)
+        let obsDetail: String? = d.speak ? (gateResult == "allowed" ? logReason : "\(gateResult) · \(logReason)") : nil
+        recordObservation(trigger: trigger.name, app: ctx.appName, outcome: obsOutcome,
+                          summary: obsSummary, detail: obsDetail, latencyMs: totalMs)
 
-        guard d.speak, gateResult == "allowed", !paused, !perception.privacy.isBlocked else { return }
-        if isChat { companion.recordSpoken() } else if isTip { tips.recordShown() } else { gate.recordSpoken() }
-        if picture != nil { imageBudget.record() }
-        recentRemarks.append(.init(id: id, line: d.line, topic: d.topic, urgency: d.urgency, reaction: nil, at: Date(),
-                                   isChat: isChat, isTip: isTip, channel: channel, duringWork: duringWork,
-                                   hasImage: picture != nil))
+        guard d.speak, !paused, !perception.privacy.isBlocked else { return }
+        if gateResult == "allowed" {
+            deliver(Remark(decision: d, logID: id, isChat: isChat, isTip: isTip, image: picture, delivery: .normal),
+                    channel: channel, duringWork: duringWork)
+        } else if fallbackAction == .deferUntilPause {
+            let remark = Remark(decision: d, logID: id, isChat: isChat, isTip: isTip, image: picture, delivery: .normal)
+            deferForTypingPause(remark, channel: channel, duringWork: duringWork, bundleID: ctx.bundleID)
+        } else if fallbackAction == .quietInbox {
+            deliver(Remark(decision: d, logID: id, isChat: isChat, isTip: isTip, image: picture, delivery: .inbox),
+                    channel: channel, duringWork: duringWork)
+        }
+    }
+
+    private func deliver(_ remark: Remark, channel: InterruptGate.Channel, duringWork: Bool) {
+        if remark.delivery == .inbox {
+            lastInboxAt = Date()
+        } else {
+            if remark.isChat { companion.recordSpoken() }
+            else if remark.isTip { tips.recordShown() }
+            else { gate.recordSpoken() }
+            if remark.image != nil { imageBudget.record() }
+        }
+        recentRemarks.append(.init(id: remark.logID, line: remark.decision.line, topic: remark.decision.topic,
+                                   urgency: remark.decision.urgency, reaction: nil, at: Date(),
+                                   isChat: remark.isChat, isTip: remark.isTip, channel: channel,
+                                   duringWork: duringWork, hasImage: remark.image != nil))
         if recentRemarks.count > 20 { recentRemarks.removeFirst() }
-        onRemark?(Remark(decision: d, logID: id, isChat: isChat, isTip: isTip, image: picture))
+        onRemark?(remark)
+    }
+
+    /// When a worthwhile remark hits `typing`, wait briefly for the user to pause in the same app instead of dropping it.
+    /// If they keep typing past `typingWaitMax`, fall back to a silent inbox note (unread dot, zero interruption).
+    private func deferForTypingPause(_ remark: Remark, channel: InterruptGate.Channel, duringWork: Bool, bundleID: String) {
+        deferredRemark = DeferredRemark(
+            remark: remark, channel: channel, duringWork: duringWork, bundleID: bundleID,
+            expiresAt: Date().addingTimeInterval(GateFallback.typingWaitMax)
+        )
+        scheduleDeferredCheck(after: 2.0)
+    }
+
+    private func scheduleDeferredCheck(after seconds: TimeInterval) {
+        deferredWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.flushDeferredRemark() }
+        }
+        deferredWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    private func flushDeferredRemark() {
+        deferredWork = nil
+        guard let d = deferredRemark else { return }
+        guard !paused, !perception.privacy.isBlocked,
+              perception.context.current.bundleID == d.bundleID else {
+            deferredRemark = nil
+            return
+        }
+        let sit = situation()
+        if !sit.isTyping && !sit.userBusy && !sit.inMeeting && !sit.isFullscreen {
+            deferredRemark = nil
+            deliver(d.remark, channel: d.channel, duringWork: d.duringWork)
+            return
+        }
+        let now = Date()
+        if now < d.expiresAt {
+            scheduleDeferredCheck(after: 2.0)
+            return
+        }
+        deferredRemark = nil
+        // Still typing in the same app after waiting: leave a silent note in the chat thread instead of dropping.
+        if !sit.inMeeting, lastInboxAt.map({ now.timeIntervalSince($0) >= GateFallback.inboxMinGap }) ?? true {
+            var quiet = d.remark
+            quiet.delivery = .inbox
+            deliver(quiet, channel: d.channel, duringWork: d.duringWork)
+        }
     }
 
     static func ask(_ r: ProviderFactory.Resolved, system: String, user: String, image: Data?,
@@ -593,7 +758,8 @@ final class Watcher {
                 FileHandle.standardError.write(Data("EARLY decided_ms=\(ms(decidedAt)) end_ms=\(ms(Date()))\n".utf8))
             }
         }
-        for try await ev in r.provider.stream(req) {
+        let stream = UsageContext.$kind.withValue(.watcher) { r.provider.stream(req) }
+        for try await ev in stream {
             guard case .textDelta(let t) = ev else { continue }
             let state = parser.feed(t)
             if decidedAt == nil, state != .undecided { decidedAt = Date() }
@@ -798,17 +964,18 @@ final class Watcher {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    /// The randomized "just chat" moment: one sleep per ~45 min, no polling. Restarted only when its config changes.
-    private func restartAmbient() {
+    /// The randomized "just chat" moment: follows `companion.ambientMean` (adapts to warmth & explicit pace), no polling.
+    private func restartAmbient(force: Bool = false) {
         let cc = configStore.config.watcher.companion
-        if ambientTask != nil, ambientConfig == cc { return }
+        if !force, ambientTask != nil, ambientConfig == cc { return }
         ambientConfig = cc
         ambientTask?.cancel()
         ambientTask = nil
         guard cc.enabled, cc.ambientMeanMinutes > 0 else { return }
         ambientTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(LeisureClassifier.ambientDelay(meanMinutes: cc.ambientMeanMinutes)))
+                let mean = self?.companion.ambientMean(night: self?.perception.usage.isNight(Date()) ?? false) ?? cc.ambientMeanMinutes
+                try? await Task.sleep(for: .seconds(LeisureClassifier.ambientDelay(meanMinutes: mean)))
                 guard !Task.isCancelled, let self else { return }
                 if !self.chatMomentActive { self.scheduleChat(.ambient, after: 0) }
             }

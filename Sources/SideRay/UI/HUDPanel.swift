@@ -161,6 +161,7 @@ final class CaptionPanel {
     /// Her face on the left of the line (nil = text only). Hidden when the bubble comes out of the docked figure.
     private let face: NSView?
     private static let faceWidth: CGFloat = 26
+    var onShow: () -> Void = {}
     var onHide: () -> Void = {}
     /// Where her docked figure is (nil = not on screen here → the strip under the menu bar).
     var anchor: () -> DockAnchor? = { nil }
@@ -205,6 +206,7 @@ final class CaptionPanel {
             panel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { $0.duration = 0.12; panel.animator().alphaValue = 1 }
             isVisible = true
+            onShow()
         } else {
             panel.alphaValue = 1
         }

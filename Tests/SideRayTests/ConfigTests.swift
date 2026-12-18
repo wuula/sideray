@@ -120,6 +120,23 @@ import Testing
         #expect(k.carbonModifiers == UInt32(cmdKey | shiftKey))
     }
 
+    @Test func parsesStopSpeechDefaultAndModifiedEscape() throws {
+        let def = try #require(KeyCombo.parse(HotkeyConfig().stopSpeech))
+        #expect(def.keyCode == UInt32(kVK_ANSI_S))
+        #expect(def.carbonModifiers == UInt32(controlKey | optionKey))
+
+        let esc = try #require(KeyCombo.parse("option+escape"))
+        #expect(esc.keyCode == UInt32(kVK_Escape))
+        #expect(esc.carbonModifiers == UInt32(optionKey))
+        #expect(KeyCombo.display("option+escape") == "⌥⎋")
+    }
+
+    @Test func stopSpeechHotkeyDefaultsForOlderConfigs() throws {
+        let cfg = try ConfigCodec.decode(Data(#"{"hotkeys":{"inputBar":"cmd+k"}}"#.utf8))
+        #expect(cfg.hotkeys.inputBar == "cmd+k")
+        #expect(cfg.hotkeys.stopSpeech == "ctrl+option+s")
+    }
+
     @Test func rejectsGarbage() {
         #expect(KeyCombo.parse("hyper+p") == nil)
         #expect(KeyCombo.parse("ctrl+") == nil)

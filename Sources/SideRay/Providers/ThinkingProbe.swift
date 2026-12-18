@@ -82,8 +82,13 @@ enum ThinkingProbe {
         c.roles.watcher.fallbacks = nil
         do {
             let r = try ProviderFactory.resolve(.watcher, config: c)
-            let req = LLMRequest(model: r.model, system: "Reply with one word.", messages: [.user("Say ok.")],
-                                 maxTokens: 256, effort: r.effort, extraBodyJSON: r.extraBodyJSON)
+            // Use a tiny reasoning-inducing JSON prompt (not "Say ok.") so adaptive-thinking models
+            // (e.g. auto-deepseek-*-flash) actually think on baseline when thinking isn't disabled.
+            let req = LLMRequest(
+                model: r.model,
+                system: "Output a single JSON object only: {\"n\": <int>}",
+                messages: [.user("How many times does the letter 'r' appear in 'strawberry'? Output JSON only.")],
+                maxTokens: 256, effort: r.effort, extraBodyJSON: r.extraBodyJSON)
             let provider = r.provider
             let result: Observation? = await withTaskGroup(of: Observation?.self) { group in
                 group.addTask {

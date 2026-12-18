@@ -6,6 +6,7 @@ import SwiftUI
 final class ChatWindowController: NSObject, NSWindowDelegate {
     struct Actions {
         var send: (String) -> Void = { _ in }
+        var cancel: () -> Void = {}
         var speak: (String) -> Void = { _ in }
         var openShares: () -> Void = {}
         /// A shared card was opened from the thread (counts as engagement for the share backoff).
@@ -28,13 +29,14 @@ final class ChatWindowController: NSObject, NSWindowDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 440, height: 660))
+        window.setContentSize(NSSize(width: 460, height: 680))
         window.minSize = NSSize(width: 340, height: 420)
         window.setFrameAutosaveName("SideRayChat")
         window.delegate = self
     }
 
     var isVisible: Bool { window.isVisible }
+    func closeWindow() { window.close() }
 
     func show() {
         if !window.isVisible {
@@ -65,22 +67,38 @@ struct ChatView: View {
     let actions: ChatWindowController.Actions
     @StateObject private var draft = Local("")
     @StateObject private var confirmClear = Local(false)
+    @StateObject private var searching = Local(false)
+    @StateObject private var query = Local("")
+
+    private var visibleMessages: [ChatMessage] {
+        let q = query.v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard searching.v, !q.isEmpty else { return store.messages }
+        return store.messages.filter { m in
+            m.text.lowercased().contains(q)
+                || (m.card?.title.lowercased().contains(q) ?? false)
+                || (m.card?.why.lowercased().contains(q) ?? false)
+        }
+    }
 
     var body: some View {
         let _ = l10n.language
+        let shown = visibleMessages
         VStack(spacing: 0) {
             header
+            if searching.v { searchBar }
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        if store.messages.isEmpty && store.pending == nil {
-                            Text(L10n.s("这里会记下你们聊过的一切：她主动说的话、发给你的图和分享、你问她的问题。",
-                                        "Everything you talk about lives here: her proactive remarks, pictures, shares, and your questions."))
+                        if shown.isEmpty && store.pending == nil {
+                            Text(searching.v && !query.v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                 ? L10n.s("没有找到匹配的聊天记录。", "No matching messages.")
+                                 : L10n.s("这里会记下你们聊过的一切：她主动说的话、发给你的图和分享、你问她的问题。",
+                                          "Everything you talk about lives here: her proactive remarks, pictures, shares, and your questions."))
                                 .font(.callout).foregroundStyle(.secondary).padding(.top, 40).frame(maxWidth: .infinity)
                         }
-                        ForEach(Array(store.messages.enumerated()), id: \.element.id) { i, m in
-                            if ChatThreadLogic.startsDay(store.messages, at: i) {
+                        ForEach(Array(shown.enumerated()), id: \.element.id) { i, m in
+                            if ChatThreadLogic.startsDay(shown, at: i) {
                                 Text(m.ts.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: L10n.current.dateLocale)))
                                     .font(.caption2).foregroundStyle(.tertiary).frame(maxWidth: .infinity).padding(.top, 6)
                             }
@@ -89,9 +107,11 @@ struct ChatView: View {
                         if let full = store.pending {
                             let p = ReplyParts(full, streaming: true).lead   // details appear once it's done
                             HerRow {
-                                Text(p.isEmpty ? L10n.s("正在输入…", "Typing…") : p)
-                                    .foregroundStyle(p.isEmpty ? .secondary : .primary)
-                                    .textSelection(.enabled)
+                                if p.isEmpty {
+                                    Text(L10n.s("正在输入…", "Typing…")).foregroundStyle(.secondary)
+                                } else {
+                                    MarkdownView(text: p)
+                                }
                             }
                         }
                         Color.clear.frame(height: 1).id("bottom")
@@ -102,8 +122,12 @@ struct ChatView: View {
                     // LazyVStack lays out after appearing; scroll once the rows exist.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
-                .onChange(of: store.messages.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .onChange(of: store.pending) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                .onChange(of: store.messages.count) { _, _ in
+                    if !searching.v { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                }
+                .onChange(of: store.pending) { _, _ in
+                    if !searching.v { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
             }
             Divider()
             composer
@@ -119,6 +143,17 @@ struct ChatView: View {
                 Text(statusText).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            Button {
+                searching.v.toggle()
+                if !searching.v { query.v = "" }
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(searching.v ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut("f", modifiers: .command)
+            .help(L10n.s("搜索聊天记录（⌘F）", "Search messages (⌘F)"))
+
             Menu {
                 Button(L10n.s("SideRay 给你留的…", "Shared by SideRay…"), action: actions.openShares)
                 Divider()
@@ -133,6 +168,27 @@ struct ChatView: View {
             Text(L10n.s("只删除这里的聊天记录；她记得的事（设置 → 记忆）不受影响。",
                         "Only clears messages here; things she remembers (Settings → Memory) are kept."))
         }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
+            TextField("", text: $query.v, prompt: Text(L10n.s("搜索聊天记录…", "Search chat history…")))
+                .textFieldStyle(.plain)
+            if !query.v.isEmpty {
+                Text("\(visibleMessages.count)")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Button { query.v = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.borderless)
+            }
+            Button(L10n.s("完成", "Done")) {
+                searching.v = false
+                query.v = ""
+            }
+            .buttonStyle(.borderless).font(.caption)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(Color(nsColor: .controlBackgroundColor))
     }
 
     private var statusText: String {
@@ -153,9 +209,17 @@ struct ChatView: View {
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
                 .onSubmit(send)
-            Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 24)) }
+            if store.pending != nil {
+                Button(action: actions.cancel) {
+                    Image(systemName: "stop.circle.fill").font(.system(size: 24)).foregroundStyle(.red)
+                }
                 .buttonStyle(.borderless)
-                .disabled(draft.v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.pending != nil)
+                .help(L10n.s("停止生成", "Stop generating"))
+            } else {
+                Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 24)) }
+                    .buttonStyle(.borderless)
+                    .disabled(draft.v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
         .padding(12)
     }
@@ -196,9 +260,9 @@ private struct MessageRow: View {
 
     @ViewBuilder private var content: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !parts.lead.isEmpty { Text(parts.lead).textSelection(.enabled) }
+            if !parts.lead.isEmpty { MarkdownView(text: parts.lead) }
             if let details = parts.details {
-                if expanded.v { Text(details).textSelection(.enabled) }
+                if expanded.v { MarkdownView(text: details) }
                 Button(expanded.v ? L10n.s("收起", "Collapse") : L10n.s("详情 ›", "Details ›")) { expanded.v.toggle() }
                     .buttonStyle(.link).font(.callout)
             }

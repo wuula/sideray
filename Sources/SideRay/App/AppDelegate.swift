@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dock: DockedAvatarPanel!
     private var onboarding: OnboardingWindowController?
     private var settingsModel: SettingsModel?
+    private let updater = UpdateChecker()
     /// Finds which field turns the watcher model's thinking off, whenever that model changes.
     private var thinking: ThinkingAutoTuner!
     private var settings: SettingsWindowController?
@@ -84,10 +85,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shares.isPaused = { [weak self] in self?.state.paused ?? true }
         shares.onChange = { [weak self] in self?.menuBar.refresh() }
         shares.onDelivered = { [weak self] item in
-            self?.coordinator.thread.add(.her, .share, text: item.line, kind: .card, card: item, notify: true)
+            guard let self else { return }
+            self.coordinator.presentShare(item) { [weak self] in
+                self?.shares.react(item.id, .opened)
+                self?.showChat()
+            }
         }
         menuBar.chatUnread = { [weak self] in self?.coordinator.thread.unread ?? 0 }
         menuBar.onChat = { [weak self] in self?.showChat() }
+        menuBar.budgetPaused = { [weak self] in self?.watcher.budgetPausedReason }
+        menuBar.availableUpdate = { [weak self] in self?.updater.available }
+        updater.onChange = { [weak self] in self?.menuBar.refresh() }
+        updater.checkIfDue()
         dock = DockedAvatarPanel(avatar: coordinator.avatar)
         dock.onClick = { [weak self] in self?.showChat() }
         dock.makeMenu = { [weak self] in self?.dockMenu() ?? NSMenu() }
@@ -95,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.caption.anchor = { [weak self] in self?.dock.anchor }
         coordinator.inputBar.anchor = { [weak self] in self?.dock.anchor }
         coordinator.caption.avoid = { [weak self] in self?.coordinator.inputBar.dockedFrame }
+        coordinator.isChatWindowVisible = { [weak self] in self?.chatWindow?.isVisible ?? false }
         dock.onMove = { [weak self] in self?.coordinator.reanchorBubbles() }
         coordinator.avatar.sleeping = state.paused
         applyAvatar(configStore.config)
@@ -273,7 +283,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { await SelfTest.run(question: q, coordinator: coordinator) }
             return
         }
-        if !Permissions.allRequiredGranted { showOnboarding() }
+        let needsOnboarding = !Permissions.allRequiredGranted
+            || (!PermissionsModel.hasUsableModel(configStore.config)
+                && !UserDefaults.standard.bool(forKey: "SideRayOnboardingSkipped"))
+        if needsOnboarding { showOnboarding() }
         Log.app.info("SideRay started")
     }
 
@@ -385,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 },
                 actions: .init(
                     send: { [weak self] q in self?.coordinator.sendFromThread(q) },
+                    cancel: { [weak self] in self?.coordinator.cancelGeneration() },
                     speak: { [weak self] t in self?.coordinator.speakAloud(t) },
                     openShares: { [weak self] in self?.showShares() },
                     cardOpened: { [weak self] id in self?.shares.react(id, .opened) }),
@@ -422,11 +436,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.applyAvatar(self.configStore.config, reloadSkin: true)
             }
+            model.observationsProvider = { [weak self] in self?.watcher.recentObservations ?? [] }
+            model.checkForUpdatesAction = { [weak self] in
+                guard let self else { return .success(nil) }
+                return await self.updater.checkNow()
+            }
+            if let upd = updater.available {
+                model.updateStatus = L10n.s("发现新版本 v\(upd.version)", "Update available: v\(upd.version)")
+                model.updateURL = upd.url
+            }
             model.actions = .init(
                 debrief: { [weak self] in self?.coordinator.runDebrief(manual: true) },
                 review: { [weak self] in self?.coordinator.runReview() },
                 permissions: { [weak self] in self?.showOnboarding() },
-                exportKeyframe: { [weak self] in self?.menuBar.exportKeyframe() })
+                exportKeyframe: { [weak self] in self?.menuBar.exportKeyframe() },
+                exportDiagnostics: { [weak self] in self?.exportDiagnostics() })
             model.suspendHotkeys = { [weak self] off in
                 guard let self else { return }
                 if off { HotkeyCenter.shared.unregisterAll() } else { self.registerHotkeys(self.configStore.config) }
@@ -449,6 +473,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             center.register(combo) { [weak self] in self?.coordinator.toggleInputBar() }
         } else {
             Log.app.error("invalid hotkey inputBar: \(hotkeys.inputBar, privacy: .public)")
+        }
+        if let combo = KeyCombo.parse(hotkeys.stopSpeech) {
+            center.register(combo) { [weak self] in self?.coordinator.stopSpeaking() }
+        } else {
+            Log.app.error("invalid hotkey stopSpeech: \(hotkeys.stopSpeech, privacy: .public)")
         }
         // Only grab ⌃⌥Space globally when realtime voice is actually switched on.
         if cfg.roles.realtime?.isOn == true, let combo = KeyCombo.parse(hotkeys.realtime) {
@@ -475,12 +504,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = main
     }
 
+    private func exportDiagnostics() {
+        var perms: [PermissionKind: Bool] = [:]
+        for k in PermissionKind.allCases { perms[k] = Permissions.isGranted(k) }
+        let report = Diagnostics.buildReport(
+            config: configStore.config,
+            observations: watcher.recentObservations,
+            mcpStatus: mcp.status,
+            permissions: perms,
+            usageToday: UsageTracker.shared.today(),
+            usageWeek: UsageTracker.shared.last7Days()
+        )
+        Diagnostics.saveWithPanel(report: report)
+    }
+
     private func showOnboarding() {
         if onboarding == nil {
-            onboarding = OnboardingWindowController { [weak self] in
-                self?.onboarding = nil
-                self?.menuBar.refresh()
-            }
+            onboarding = OnboardingWindowController(
+                configStore: configStore,
+                onFinish: { [weak self] triggerLook in
+                    self?.menuBar.refresh()
+                    if triggerLook { self?.coordinator.welcomeFirstLook() }
+                },
+                onClose: { [weak self] in
+                    self?.onboarding = nil
+                    self?.menuBar.refresh()
+                }
+            )
         }
         onboarding?.show()
     }

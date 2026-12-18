@@ -33,7 +33,8 @@ enum ToolLoop {
             var text = ""
             var toolCalls: [(id: String, name: String, input: String)] = []
             var opaque: [LLMContent] = []
-            for try await ev in provider.stream(req) {
+            let stream = UsageContext.$kind.withValue(.chat) { provider.stream(req) }
+            for try await ev in stream {
                 try Task.checkCancellation()
                 switch ev {
                 case .textDelta(let d):

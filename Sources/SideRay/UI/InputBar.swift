@@ -9,12 +9,14 @@ final class KeyPanel: NSPanel {
 }
 
 /// `transcript` mode: Option+Space opens a one-line input under the notch; replies expand below it
-/// as compact, selectable, copyable multi-line text. No auto-fade — closes on Esc or click outside.
+/// as compact, selectable, copyable multi-line text. Closes on Esc or clicking elsewhere (without
+/// interrupting any in-flight reply or speech).
 /// When her figure is docked on this space it's a speech bubble beside her instead: the input row level with
 /// her, the transcript growing into the screen (up when she's on the lower half, down otherwise).
 @MainActor
 final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindowDelegate {
     var onSubmit: ((String) -> Void)?
+    var onStop: (() -> Void)?
     var onClose: (() -> Void)?
     /// Its frame changed (opened, grew, moved, closed) — the caption bubble re-checks it's not in the way.
     var onLayout: (() -> Void)?
@@ -27,6 +29,7 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
     private let scroll = NSScrollView()
     private let textView = NSTextView()
     private var outsideClickMonitor: Any?
+    private var localClickMonitor: Any?
     /// The transcript, re-rendered as a whole on every change (it's short): replies show their lead and a
     /// "Details ›" link that expands the rest in place (`ReplyParts`).
     private enum Entry {
@@ -36,6 +39,8 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
         case error(String)
     }
     private var entries: [Entry] = []
+    private var codeBlocks: [String] = []
+    private var copiedNotice: String?
     private var current: Int?          // the reply being streamed into
     private var streaming = false
     private var top: CGFloat = 0
@@ -109,7 +114,11 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
         panel.contentView = background
     }
 
+    /// ⌥Space: toggle the input bar.
     func toggle() { isVisible ? close() : show() }
+
+    /// Has keyboard focus.
+    var isFocused: Bool { isVisible && panel.isKeyWindow }
 
     func showPrompt(_ placeholder: String, onSubmit: @escaping (String) -> Void) {
         captureHandler = onSubmit
@@ -122,6 +131,11 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
     }
 
     func show() {
+        if isVisible {
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(field)
+            return
+        }
         if captureHandler == nil { field.placeholderString = defaultPlaceholder }
         let screen = HUDGeometry.screen()
         top = HUDGeometry.top(of: screen)
@@ -133,7 +147,15 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
         panel.makeFirstResponder(field)
         isVisible = true
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { if self?.holdOpen == false { self?.close() } }
+            MainActor.assumeIsolated { self?.lostFocus() }
+        }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
+            MainActor.assumeIsolated {
+                guard let self, e.window !== self.panel,
+                      e.window?.title != DockedAvatarPanel.windowTitle else { return }
+                self.lostFocus()
+            }
+            return e
         }
     }
 
@@ -142,6 +164,8 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
         isVisible = false
         if let m = outsideClickMonitor { NSEvent.removeMonitor(m) }
         outsideClickMonitor = nil
+        if let m = localClickMonitor { NSEvent.removeMonitor(m) }
+        localClickMonitor = nil
         panel.orderOut(nil)
         field.stringValue = ""
         entries = []
@@ -178,9 +202,27 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
         render()
     }
 
-    /// "Details ›" / "Collapse" in a reply.
+    /// "Details ›" / "Collapse" / "Copy code" / "Stop" in a reply.
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        guard let url = link as? URL, url.scheme == Self.detailsScheme, let i = Int(url.host ?? url.path),
+        guard let url = link as? URL else { return false }
+        if url.scheme == Self.copyScheme, let idx = Int(url.host ?? url.path), codeBlocks.indices.contains(idx) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(codeBlocks[idx], forType: .string)
+            copiedNotice = L10n.s("✓ 已复制代码", "✓ Code copied")
+            render()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.copiedNotice = nil
+                if self?.isVisible == true { self?.render() }
+            }
+            panel.makeFirstResponder(field)
+            return true
+        }
+        if url.scheme == Self.stopScheme {
+            onStop?()
+            panel.makeFirstResponder(field)
+            return true
+        }
+        guard url.scheme == Self.detailsScheme, let i = Int(url.host ?? url.path),
               entries.indices.contains(i), case .reply(let full, let expanded) = entries[i] else { return false }
         entries[i] = .reply(full, expanded: !expanded)
         render(scrollTo: i)
@@ -189,6 +231,8 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
     }
 
     private static let detailsScheme = "sideray-details"
+    private static let copyScheme = "sideray-copy"
+    private static let stopScheme = "sideray-stop"
 
     /// Self-test: expand/collapse the latest reply's details as if its link were clicked. false = it has none.
     @discardableResult func toggleLastDetails() -> Bool {
@@ -200,6 +244,7 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
     /// Rebuild the transcript. Scrolls to the end, or to reply `scrollTo` when one was just expanded.
     private func render(scrollTo: Int? = nil) {
         let out = NSMutableAttributedString()
+        codeBlocks = []
         var anchor: NSRange?
         for (i, e) in entries.enumerated() {
             switch e {
@@ -212,11 +257,28 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
                     .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.tertiaryLabelColor]))
             case .reply(let full, let expanded):
                 let start = out.length
-                let parts = ReplyParts(full, streaming: streaming && i == current)
-                out.append(NSAttributedString(string: parts.lead.isEmpty ? "…" : parts.lead, attributes: replyAttrs))
+                let isLive = streaming && i == current
+                let parts = ReplyParts(full, streaming: isLive)
+                if parts.lead.isEmpty {
+                    // Nothing yet: say she's on it (a bare "…" read as no reaction).
+                    out.append(NSAttributedString(string: isLive ? L10n.s("正在想…", "Thinking…") : "…", attributes: [
+                        .font: bodyFont, .foregroundColor: NSColor.secondaryLabelColor]))
+                } else {
+                    out.append(MarkdownParser.attributed(parts.lead, bodyFont: bodyFont, baseAttrs: replyAttrs,
+                                                         copyScheme: Self.copyScheme, codeStore: &codeBlocks))
+                }
+                if isLive {
+                    var stopAttrs = replyAttrs
+                    stopAttrs[.font] = NSFont.systemFont(ofSize: 12)
+                    stopAttrs[.link] = URL(string: "\(Self.stopScheme)://0")
+                    out.append(NSAttributedString(string: "  ", attributes: replyAttrs))
+                    out.append(NSAttributedString(string: L10n.s("停止", "Stop"), attributes: stopAttrs))
+                }
                 if let details = parts.details {
                     if expanded {
-                        out.append(NSAttributedString(string: "\n\n" + details, attributes: replyAttrs))
+                        out.append(NSAttributedString(string: "\n\n", attributes: replyAttrs))
+                        out.append(MarkdownParser.attributed(details, bodyFont: bodyFont, baseAttrs: replyAttrs,
+                                                             copyScheme: Self.copyScheme, codeStore: &codeBlocks))
                     }
                     var link = replyAttrs
                     link[.link] = URL(string: "\(Self.detailsScheme)://\(i)")
@@ -229,6 +291,10 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
                 out.append(NSAttributedString(string: "⚠︎ " + err, attributes: [
                     .font: bodyFont, .foregroundColor: NSColor.systemRed]))
             }
+        }
+        if let notice = copiedNotice {
+            out.append(NSAttributedString(string: "\n" + notice, attributes: [
+                .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.systemGreen]))
         }
         textView.textStorage?.setAttributedString(out)
         relayout()
@@ -325,8 +391,14 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        // Clicking another app takes key status away → collapse (same as click-outside).
-        if !holdOpen { close() }
+        // Clicking another app takes key status away (same as click-outside).
+        lostFocus()
+    }
+
+    /// Clicked elsewhere → hide the dialog immediately (the coordinator keeps any voice reply going).
+    private func lostFocus() {
+        guard isVisible, !holdOpen else { return }
+        close()
     }
 
     /// Give keyboard focus back to the target app (for synthetic keystrokes) while staying visible.

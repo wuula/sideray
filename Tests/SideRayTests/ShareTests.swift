@@ -138,21 +138,37 @@ private func cal() -> Calendar {
         #expect(gate().evaluate(now: t0, calendar: cal()) == .allow)   // 16:00 Shanghai
     }
 
-    @Test func gapBackoffBudgetQuiet() {
+    @Test func gapBackoffWarmupAndBudget() {
         var g = gate()
         g.recordDelivered(at: t0)
-        #expect(g.evaluate(now: t0.addingTimeInterval(3 * 3600), calendar: cal()) == .block("share gap"))
-        #expect(g.evaluate(now: t0.addingTimeInterval(4 * 3600 + 1), calendar: cal()) == .allow)
-        g.record(.ignored)
-        #expect(g.currentGap == 8 * 3600)
-        g.record(.disliked)
-        #expect(g.currentGap == 32 * 3600)
-        g.record(.opened)
-        #expect(g.currentGap == 4 * 3600)
+        // Starting gap is 1 hour.
+        #expect(g.evaluate(now: t0.addingTimeInterval(40 * 60), calendar: cal()) == .block("share gap"))
+        #expect(g.evaluate(now: t0.addingTimeInterval(3601), calendar: cal()) == .allow)
+
+        // Clicking in (.opened) counts as interest → shortens the gap dynamically down to 15 min floor and expands budget.
+        g.record(.opened, at: t0.addingTimeInterval(10))
+        #expect(g.currentGap(now: t0.addingTimeInterval(20)) == 30 * 60)
+        g.record(.opened, at: t0.addingTimeInterval(30))
+        #expect(g.currentGap(now: t0.addingTimeInterval(40)) == 20 * 60)
+        g.record(.liked, at: t0.addingTimeInterval(50))
+        #expect(g.currentGap(now: t0.addingTimeInterval(60)) == 15 * 60)
+        #expect(g.dailyBudget(now: t0.addingTimeInterval(60), calendar: cal()) == 7)
+
+        // Backoff on ignore / dislike clears warmth and stretches the gap.
+        g.record(.ignored, at: t0.addingTimeInterval(70))
+        #expect(g.currentGap(now: t0.addingTimeInterval(80)) == 2 * 3600)
+        g.record(.disliked, at: t0.addingTimeInterval(90))
+        #expect(g.currentGap(now: t0.addingTimeInterval(100)) == 8 * 3600)
+        #expect(g.warmth(now: t0.addingTimeInterval(100)) == 0)
+
+        // Opening again resets backoff and warms back up.
+        g.record(.opened, at: t0.addingTimeInterval(110))
+        #expect(g.currentGap(now: t0.addingTimeInterval(120)) == 30 * 60)
+
         var b = gate { $0.shareGapHours = 0; $0.sharesPerDay = 1 }
         b.recordDelivered(at: t0)
         #expect(b.evaluate(now: t0.addingTimeInterval(60), calendar: cal()) == .block("daily share budget"))
-        #expect(gate().evaluate(now: t0.addingTimeInterval(8 * 3600), calendar: cal()) == .allow)  // 00:00: shares are silent, no quiet hours
+        #expect(gate().evaluate(now: t0.addingTimeInterval(8 * 3600), calendar: cal()) == .allow)  // 00:00: no quiet hours
     }
 }
 
@@ -243,7 +259,7 @@ private func cal() -> Calendar {
 
     @Test func configDefaults() throws {
         let c = try ConfigCodec.decode(Data("{}".utf8)).watcher.companion
-        #expect(!c.sharesEnabled && c.sharesPerDay == 2 && c.shareGapHours == 4)
+        #expect(!c.sharesEnabled && c.sharesPerDay == 4 && c.shareGapHours == 1)
         var cfg = SideRayConfig.default
         cfg.watcher.companion.sharesEnabled = true
         #expect(try ConfigCodec.decode(try ConfigCodec.encode(cfg)).watcher.companion.sharesEnabled)

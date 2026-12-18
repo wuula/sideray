@@ -310,7 +310,11 @@ private struct DockedAvatarView: View {
             .animation(.spring(response: 0.3, dampingFraction: 0.45), value: squash)
             .animation(.spring(response: 0.25, dampingFraction: 0.5), value: dock.tilt)
             .animation(.spring(response: 0.35, dampingFraction: 0.6), value: dock.petted)
-            if dock.unread > 0 {
+            if avatar.mood == .thinking {
+                // Working on an answer: a little "…" bubble so a slow reply doesn't look like no reaction.
+                ThinkingBubble(size: size)
+                    .transition(.scale(scale: 0.3, anchor: .bottomLeading).combined(with: .opacity))
+            } else if dock.unread > 0 {
                 Circle().fill(Color(red: 0.20, green: 0.55, blue: 1.0))
                     .frame(width: 10, height: 10)
                     .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
@@ -318,6 +322,46 @@ private struct DockedAvatarView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: avatar.mood == .thinking)
+    }
+}
+
+/// Three dots rippling in a small white bubble at her shoulder while she's thinking. Only exists in that mood,
+/// so its timeline never runs while she's idle.
+struct ThinkingBubble: View {
+    var size: CGFloat
+
+    var body: some View {
+        let dot = max(3.5, size * 0.1)
+        TimelineView(.animation(minimumInterval: 1 / 24)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: dot * 0.6) {
+                ForEach(0..<3, id: \.self) { i in
+                    let w = Self.wave(t: t, index: i)
+                    Circle().fill(RayAvatar.ink.opacity(0.35 + 0.6 * w))
+                        .frame(width: dot, height: dot)
+                        .offset(y: -dot * 0.45 * w)
+                }
+            }
+            .padding(.horizontal, dot * 0.9)
+            .padding(.vertical, dot * 0.75)
+            .background(Capsule().fill(.white))
+            .overlay(alignment: .bottomLeading) {
+                Circle().fill(.white).frame(width: dot * 0.9, height: dot * 0.9).offset(x: -dot * 0.2, y: dot * 0.7)
+            }
+            .compositingGroup()
+            .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
+        }
+        .padding(.top, 2)
+        .padding(.trailing, 1)
+        .accessibilityLabel(L10n.s("正在想", "Thinking"))
+    }
+
+    /// 0…1 lift of dot `index` at time `t`: one ripple left to right every 1.2 s. Pure; tested.
+    nonisolated static func wave(t: Double, index: Int) -> Double {
+        let phase = (t / 1.2 - Double(index) * 0.18).truncatingRemainder(dividingBy: 1)
+        let p = phase < 0 ? phase + 1 : phase
+        return p < 0.4 ? sin(p / 0.4 * .pi) : 0
     }
 }
 

@@ -45,6 +45,8 @@ struct InterruptGate {
     }
 
     var config: InterruptConfig
+    /// Explicit user pace shift (-2 = much more active … +2 = much quieter), stacked on learned channelShift.
+    var paceOffset = 0
     private(set) var spokenAt: [Date] = []
     /// Recent negative feedback per topic (adaptive threshold).
     private(set) var dismissals: [String: [Date]] = [:]
@@ -90,17 +92,28 @@ struct InterruptGate {
         evaluate(urgency: maxUrgency, topic: "__probe__", channel: channel, situation: situation, now: now).allowed
     }
 
-    /// −1 (welcome: replies / acted-on remarks lately, none pushed away since), 0, or +1…+2 (one level per two Escs
-    /// lately — a single Esc only touches its topic; each later acceptance cancels one Esc). Always 0 when not adaptive.
+    /// −2…−1 (welcome: replies / acted-on remarks lately), 0, or +1…+2 (one level per two dismissals
+    /// lately — a single dismissal only touches its topic; later acceptances earn it back). Always 0 when not adaptive.
     func channelShift(_ channel: Channel, now: Date = Date()) -> Int {
         guard config.adaptiveThreshold else { return 0 }
         let recent = { (d: [Date]?) in (d ?? []).filter { now.timeIntervalSince($0) < Self.channelMemory } }
         let dismissed = recent(channelDismissed[channel])
         let accepted = recent(channelAccepted[channel])
-        if dismissed.isEmpty { return accepted.count >= 2 ? -1 : 0 }
-        let last = dismissed.max()!
-        let earnedBack = accepted.filter { $0 > last }.count
-        return max(0, min(2, (dismissed.count - earnedBack) / 2))
+        let learned: Int
+        if dismissed.isEmpty {
+            if accepted.count >= 5 { learned = -2 }
+            else if accepted.count >= 2 { learned = -1 }
+            else { learned = 0 }
+        } else {
+            let last = dismissed.max()!
+            let earnedBack = accepted.filter { $0 > last }.count
+            if earnedBack >= dismissed.count + 3 {
+                learned = -1
+            } else {
+                learned = max(0, min(2, (dismissed.count - earnedBack) / 2))
+            }
+        }
+        return max(-2, min(2, learned + paceOffset))
     }
 
     /// Starting threshold, moved by the channel's recent reactions and raised one level per topic dismissal in the
@@ -119,11 +132,12 @@ struct InterruptGate {
         config.cooldownSeconds * pow(2, Double(channelShift(channel, now: now)))
     }
 
-    /// Hourly cap: doubled when welcome, halved per raised level (at least 1). nil = unlimited.
+    /// Hourly cap: expanded when welcome (2× / 3×), halved per raised level (at least 1). nil = unlimited.
     func hourlyCap(channel: Channel = .screen, now: Date = Date()) -> Int? {
         guard let cap = config.maxPerHour else { return nil }
         let shift = channelShift(channel, now: now)
-        if shift < 0 { return cap * 2 }
+        if shift <= -2 { return cap * 3 }
+        if shift == -1 { return cap * 2 }
         return max(1, cap >> shift)
     }
 

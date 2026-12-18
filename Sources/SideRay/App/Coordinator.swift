@@ -17,7 +17,14 @@ final class Coordinator {
     private let configStore: ConfigStore
     private let perception: PerceptionHub
     private var escMonitor: Any?
+    private var localEscMonitor: Any?
+    private var bubbleClickMonitor: Any?
     private var voiceReplyDone = true
+    private var replyID = 0
+    private var speechMutedForReply = false
+    private var captionDismissed = false
+    /// Whether the full chat window is currently on screen (set by AppDelegate).
+    var isChatWindowVisible: () -> Bool = { false }
     /// Test hook (SelfTest).
     var onTypedReplyFinished: ((String) -> Void)?
 
@@ -42,15 +49,21 @@ final class Coordinator {
         conversation = Conversation(configStore: configStore, perception: perception)
         caption = CaptionPanel(avatar: avatar)
         applyConfig(configStore.config)
+        caption.onShow = { [weak self] in self?.updateBubbleClickMonitor() }
         caption.onHide = { [weak self] in
-            guard let self, self.avatar.mood == .speaking || self.avatar.mood == .sharing else { return }
+            guard let self else { return }
+            self.updateBubbleClickMonitor()
+            guard self.avatar.mood == .speaking || self.avatar.mood == .sharing else { return }
+            if self.speechOut.isSpeaking || self.conversation.isBusy { return }
             self.avatar.mood = .idle
         }
+        imageBubble.onVisibilityChange = { [weak self] _ in self?.updateBubbleClickMonitor() }
         conversation.threadContext = { [weak self] q in self?.thread.contextSummary(excludingQuestion: q) }
         conversation.prepareForInput = { [weak self] pid in await self?.inputBar.yieldFocus(to: pid) }
         conversation.finishInput = { [weak self] in self?.inputBar.reclaimAfterInput() }
 
         inputBar.onSubmit = { [weak self] q in self?.askTyped(q) }
+        inputBar.onStop = { [weak self] in self?.cancelGeneration() }
         inputBar.onLayout = { [weak self] in
             guard let self else { return }
             self.caption.reanchor()
@@ -58,16 +71,16 @@ final class Coordinator {
         }
         inputBar.onClose = { [weak self] in
             guard let self else { return }
-            self.conversation.cancel()
-            self.resetInFlight()
-            if self.configStore.config.ui.speakAnswers { self.speechOut.stop() }
-            self.flushPendingRemark()
+            // Hide the dialog without interrupting any ongoing answer or speech.
+            if !self.isUserBusy { self.flushPendingRemark() }
         }
 
         speechOut.onIdle = { [weak self] in
             guard let self, self.voiceReplyDone else { return }
             if self.avatar.mood == .speaking, self.thread.pending == nil { self.avatar.mood = .idle }
-            self.caption.scheduleHide(after: self.configStore.config.ui.captionLingerSeconds)
+            if self.caption.isVisible {
+                self.caption.scheduleHide(after: self.configStore.config.ui.captionLingerSeconds)
+            }
             self.flushPendingRemark()
         }
         speechIn.onPartial = { [weak self] t in self?.caption.show("🎙 " + t) }
@@ -79,10 +92,19 @@ final class Coordinator {
         ptt.onDoubleTap = { [weak self] in self?.askVoice("", mode: .explain) }
         ptt.start()
 
-        // Esc while a caption is up = "shut up". Observed globally, not swallowed.
+        // Esc hides dialogs/bubbles (or cancels a tool countdown) without interrupting speech. Observed, not swallowed.
         escMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
             let isEsc = e.keyCode == 53
-            MainActor.assumeIsolated { if isEsc { self?.shutUp() } }
+            MainActor.assumeIsolated { if isEsc { self?.dismissDialogs(fromClick: false) } }
+        }
+        localEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            if e.keyCode == 53 {
+                MainActor.assumeIsolated {
+                    guard let self, !self.inputBar.isFocused else { return }
+                    self.dismissDialogs(fromClick: false)
+                }
+            }
+            return e
         }
     }
 
@@ -110,6 +132,8 @@ final class Coordinator {
     }
 
     func previewVoice() {
+        speechMutedForReply = false
+        voiceReplyDone = true
         speechOut.begin()
         speechOut.feed(fullText: L10n.s("你好，我是 SideRay。git push 被拒了，先 pull 一下再推。",
                                         "Hi, I'm SideRay. Your git push was rejected — pull first, then push again."))
@@ -143,8 +167,13 @@ final class Coordinator {
                   Date().timeIntervalSince(kf.capturedAt) < 120 else { return nil }
             return kf
         }
-        realtime.onCaption = { [weak self] t in self?.caption.show(t) }
+        captionDismissed = false
+        realtime.onCaption = { [weak self] t in
+            guard let self, !self.captionDismissed else { return }
+            self.caption.show(t)
+        }
         realtime.onEnd = { [weak self] err in
+            self?.captionDismissed = false
             if let err {
                 self?.caption.flash(L10n.s("⚠︎ 实时对话结束：\(err)", "⚠︎ Realtime call ended: \(err)"), duration: 4)
             } else {
@@ -186,22 +215,113 @@ final class Coordinator {
         imageBubble.reanchor(beside: caption.placement)
     }
 
-    func shutUp() {
-        if countingDown { countdownCancelled = true }
-        if realtime.isActive { realtime.stop(); return }
+    /// Install the click-outside monitor only while a caption or image bubble is visible (zero idle overhead).
+    private func updateBubbleClickMonitor() {
+        let needed = caption.isVisible || imageBubble.isVisible
+        if needed, bubbleClickMonitor == nil {
+            bubbleClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                MainActor.assumeIsolated { self?.dismissDialogs(fromClick: true) }
+            }
+        } else if !needed, let m = bubbleClickMonitor {
+            NSEvent.removeMonitor(m)
+            bubbleClickMonitor = nil
+        }
+    }
+
+    /// Hide dialog bubbles on Esc or clicking elsewhere — never interrupts speech.
+    func dismissDialogs(fromClick: Bool) {
+        if !fromClick {
+            if countingDown { countdownCancelled = true; return }
+            if inputBar.isVisible && !inputBar.holdOpen {
+                inputBar.close()
+                return
+            }
+            if speechIn.isRunning {
+                speechIn.cancel()
+                resetInFlight()
+                caption.hide()
+                return
+            }
+        } else {
+            guard !speechIn.isRunning, !countingDown else { return }
+        }
         let hadImage = imageBubble.isVisible
-        imageBubble.hide()
         guard caption.isVisible || hadImage else { return }
-        if let a = activeRemark, !a.reacted, Date().timeIntervalSince(a.shownAt) < 120 { react(.dismissed) }
-        speechOut.stop()
-        speechIn.cancel()
-        if !inputBar.isVisible { conversation.cancel(); resetInFlight() }
+        captionDismissed = true
+        imageBubble.hide()
         caption.hide()
+    }
+
+    /// Dedicated hotkey (`hotkeys.stopSpeech`): interrupt speech / realtime call immediately.
+    func stopSpeaking() {
+        if realtime.isActive {
+            realtime.stop()
+            return
+        }
+        if let a = activeRemark, !a.reacted, Date().timeIntervalSince(a.shownAt) < 120,
+           (speechOut.isSpeaking || caption.isVisible || imageBubble.isVisible) {
+            react(.dismissed)
+        }
+        speechMutedForReply = true
+        voiceReplyDone = true
+        speechOut.stop()
+        if speechIn.isRunning {
+            speechIn.cancel()
+            caption.hide()
+        }
+        let viewingText = inputBar.isVisible || isChatWindowVisible()
+        if !viewingText && conversation.isBusy {
+            conversation.cancel()
+            resetInFlight()
+        } else if !conversation.isBusy, thread.pending == nil,
+                  avatar.mood == .speaking || avatar.mood == .listening || avatar.mood == .sharing {
+            avatar.mood = .idle
+        }
+        if !isUserBusy { flushPendingRemark() }
     }
 
     // MARK: Proactive remarks
 
+    /// Unified Friend-Mode share delivery: always pops up & speaks the one-line summary + clickable detail card
+    /// (unless the user explicitly paused SideRay, which stops `ShareCenter` from delivering).
+    func presentShare(_ item: ShareItem, onOpen: @escaping () -> Void) {
+        captionDismissed = false
+        speechMutedForReply = false
+        activeRemark = ActiveRemark(
+            remark: Watcher.Remark(
+                decision: WatcherDecision(speak: true, urgency: .low, line: item.line, topic: item.topic,
+                                          reason: item.why, needsDeepLook: false),
+                logID: nil, isChat: true),
+            shownAt: Date(), reacted: false
+        )
+        caption.show(item.line)
+        avatar.mood = .sharing
+        imageBubble.showCard(item, linger: 20, beside: caption.placement) { [weak self] in
+            self?.caption.hide()
+            onOpen()
+        }
+        thread.add(.her, .share, text: item.line, kind: .card, card: item, notify: false)
+        if !configStore.config.ui.speakRemarks {
+            caption.scheduleHide(after: configStore.config.ui.captionLingerSeconds + 4)
+        } else {
+            voiceReplyDone = true
+            speechOut.begin()
+            speechOut.feed(fullText: item.line)
+            speechOut.finish()
+        }
+    }
+
     func present(_ remark: Watcher.Remark) {
+        if remark.delivery == .inbox {
+            // Silent background delivery: save into the chat thread with an unread dot, no popup or speech.
+            if let img = remark.image {
+                thread.add(.her, remark.isChat ? .chat : .remark, text: remark.decision.line, kind: .image,
+                           imagePath: img.file.path, credit: img.credit, notify: true)
+            } else {
+                thread.add(.her, remark.isChat ? .chat : .remark, text: remark.decision.line, notify: true)
+            }
+            return
+        }
         if isUserBusy || caption.isVisible {
             // Don't talk over the user; keep only urgent ones for when they're done.
             if remark.decision.urgency == .high { pendingRemark = (remark, Date()) }
@@ -211,6 +331,8 @@ final class Coordinator {
     }
 
     private func show(_ remark: Watcher.Remark) {
+        captionDismissed = false
+        speechMutedForReply = false
         activeRemark = ActiveRemark(remark: remark, shownAt: Date(), reacted: false)
         caption.show(remark.decision.line)
         avatar.mood = remark.image == nil ? .speaking : .sharing
@@ -221,9 +343,9 @@ final class Coordinator {
         } else {
             thread.add(.her, remark.isChat ? .chat : .remark, text: remark.decision.line)
         }
-        // Late at night by the user's own rhythm: captions only (someone may be asleep nearby).
-        if MeetingDetector.inMeeting(perception.context.current) || !configStore.config.ui.speakRemarks
-            || perception.usage.isNight(Date()) {
+        // Late at night by the user's own rhythm, or explicitly downgraded to captionOnly: captions only.
+        if remark.delivery == .captionOnly || MeetingDetector.inMeeting(perception.context.current)
+            || !configStore.config.ui.speakRemarks || perception.usage.isNight(Date()) {
             // Caption only; a tip is a longer line, so it lingers long enough to read.
             let extra = remark.isTip ? 4 + Double(remark.decision.line.count) / 8 : 2
             caption.scheduleHide(after: configStore.config.ui.captionLingerSeconds + extra)
@@ -420,6 +542,8 @@ final class Coordinator {
 
     /// "🔊 听" on a card.
     func speakAloud(_ text: String) {
+        speechMutedForReply = false
+        voiceReplyDone = true
         speechOut.stop()
         speechOut.begin()
         speechOut.feed(fullText: ReplyParts(text).lead)
@@ -439,6 +563,35 @@ final class Coordinator {
         if avatar.mood != .idle { avatar.mood = .idle }
     }
 
+    /// Explicit "Stop generating" button from the chat window or input bar.
+    func cancelGeneration() {
+        replyID += 1
+        let partial = thread.pending?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        conversation.cancel()
+        speechOut.stop()
+        voiceReplyDone = true
+        thread.pending = nil
+        if !partial.isEmpty {
+            thread.add(.her, .answer, text: partial)
+        }
+        if inputBar.isVisible {
+            inputBar.finishReply(nil, error: L10n.s("已停止生成", "Generation stopped"))
+        }
+        avatar.mood = .idle
+        if !isUserBusy { flushPendingRemark() }
+    }
+
+    /// First-run welcome after onboarding finishes: glance at the screen so the user sees SideRay come alive.
+    func welcomeFirstLook() {
+        guard !isUserBusy else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.isUserBusy else { return }
+                self.askVoice("", mode: .explain)
+            }
+        }
+    }
+
     // MARK: Chat window
 
     /// A message typed in the chat window: answered into the thread (not the quick input bar).
@@ -446,29 +599,54 @@ final class Coordinator {
         resetInFlight()
         noteEngagement()
         thread.add(.me, .question, text: q)
+        if let cmd = PaceCommand.parse(q), let reply = watcher?.applyPaceCommand(cmd) {
+            thread.add(.her, .note, text: reply)
+            return
+        }
         if Review.isMuteCommand(q) { muteLastRemark(); thread.add(.her, .note, text: L10n.s("好。", "Got it.")); return }
         let speak = configStore.config.ui.speakAnswers
-        if speak { speechOut.begin() }
+        replyID += 1
+        let rid = replyID
+        speechMutedForReply = false
+        if speak {
+            voiceReplyDone = false
+            speechOut.begin()
+        }
         thread.pending = ""
         avatar.mood = .thinking
         conversation.ask(q, mode: .typed, replyingTo: takeQuote(), handlers: .init(
             onDelta: { [weak self] full in
-                self?.thread.pending = full
-                self?.avatar.mood = .speaking
-                if speak { self?.speechOut.feed(fullText: ReplyParts(full, streaming: true).lead) }
+                guard let self, self.replyID == rid else { return }
+                self.thread.pending = full
+                self.avatar.mood = .speaking
+                if speak && !self.speechMutedForReply {
+                    self.speechOut.feed(fullText: ReplyParts(full, streaming: true).lead)
+                }
             },
             onFinish: { [weak self] full in
-                guard let self else { return }
+                guard let self, self.replyID == rid else { return }
                 self.thread.pending = nil
                 self.thread.add(.her, .answer, text: full)
-                if speak { self.speechOut.finish() } else { self.avatar.mood = .idle }
+                self.voiceReplyDone = true
+                if speak && !self.speechMutedForReply {
+                    self.speechOut.finish()
+                } else {
+                    self.avatar.mood = .idle
+                    if !self.isUserBusy { self.flushPendingRemark() }
+                }
             },
             onError: { [weak self] err in
-                self?.thread.pending = nil
-                self?.avatar.mood = .idle
-                self?.thread.add(.her, .note, text: "⚠︎ \(err)")
+                guard let self, self.replyID == rid else { return }
+                self.voiceReplyDone = true
+                self.thread.pending = nil
+                self.avatar.mood = .idle
+                self.thread.add(.her, .note, text: "⚠︎ \(err)")
             },
-            onTool: { [weak self] line in self?.thread.pending = line },
+            onTool: { [weak self] line in
+                guard let self, self.replyID == rid else { return }
+                self.thread.pending = line
+                self.avatar.mood = .thinking
+            },
             approve: { [weak self] risk, summary in await self?.approve(risk, summary) ?? false }
         ))
     }
@@ -478,31 +656,61 @@ final class Coordinator {
     private func askTyped(_ q: String) {
         resetInFlight()
         noteEngagement()
+        if let cmd = PaceCommand.parse(q), let reply = watcher?.applyPaceCommand(cmd) {
+            thread.add(.me, .question, text: q)
+            thread.add(.her, .note, text: reply)
+            inputBar.close()
+            caption.flash(reply, duration: 2.5)
+            return
+        }
         if Review.isMuteCommand(q) { muteLastRemark(); inputBar.close(); return }
         let speak = configStore.config.ui.speakAnswers
-        if speak { speechOut.begin() }
+        replyID += 1
+        let rid = replyID
+        speechMutedForReply = false
+        if speak {
+            voiceReplyDone = false
+            speechOut.begin()
+        }
         inputBar.beginReply(question: q)
         thread.add(.me, .question, text: q)
         avatar.mood = .thinking
         conversation.ask(q, mode: .typed, replyingTo: takeQuote(), handlers: .init(
             onDelta: { [weak self] full in
-                self?.inputBar.updateReply(full)
-                self?.avatar.mood = .speaking
-                if speak { self?.speechOut.feed(fullText: ReplyParts(full, streaming: true).lead) }
+                guard let self, self.replyID == rid else { return }
+                self.inputBar.updateReply(full)
+                if !self.speechMutedForReply {
+                    self.avatar.mood = .speaking
+                    if speak { self.speechOut.feed(fullText: ReplyParts(full, streaming: true).lead) }
+                } else if self.inputBar.isVisible {
+                    self.avatar.mood = .speaking
+                }
             },
             onFinish: { [weak self] full in
-                self?.thread.add(.her, .answer, text: full)
-                if !speak { self?.avatar.mood = .idle }
-                self?.inputBar.finishReply(full)
-                if speak { self?.speechOut.finish() }
-                self?.onTypedReplyFinished?(full)
+                guard let self, self.replyID == rid else { return }
+                self.thread.add(.her, .answer, text: full)
+                self.inputBar.finishReply(full)
+                self.voiceReplyDone = true
+                if speak && !self.speechMutedForReply {
+                    self.speechOut.finish()
+                } else {
+                    self.avatar.mood = .idle
+                    if !self.isUserBusy { self.flushPendingRemark() }
+                }
+                self.onTypedReplyFinished?(full)
             },
             onError: { [weak self] err in
-                self?.avatar.mood = .idle
-                self?.inputBar.finishReply(nil, error: err)
-                self?.onTypedReplyFinished?("ERROR: " + err)
+                guard let self, self.replyID == rid else { return }
+                self.voiceReplyDone = true
+                self.avatar.mood = .idle
+                self.inputBar.finishReply(nil, error: err)
+                self.onTypedReplyFinished?("ERROR: " + err)
             },
-            onTool: { [weak self] line in self?.inputBar.noteStatus(line) },
+            onTool: { [weak self] line in
+                guard let self, self.replyID == rid else { return }
+                self.inputBar.noteStatus(line)
+                self.avatar.mood = .thinking
+            },
             approve: { [weak self] risk, summary in await self?.approve(risk, summary) ?? false }
         ))
     }
@@ -526,6 +734,8 @@ final class Coordinator {
     // MARK: Voice
 
     private func beginListening() {
+        captionDismissed = false
+        speechMutedForReply = false
         speechOut.stop()
         conversation.cancel()
         resetInFlight()
@@ -545,6 +755,13 @@ final class Coordinator {
         Task {
             let text = await speechIn.stop()
             guard !text.isEmpty else { avatar.mood = .idle; caption.flash(L10n.s("没听清", "Didn't catch that")); return }
+            if let cmd = PaceCommand.parse(text), let reply = watcher?.applyPaceCommand(cmd) {
+                thread.add(.me, .question, text: text)
+                thread.add(.her, .note, text: reply)
+                avatar.mood = .idle
+                caption.flash(reply, duration: 2.5)
+                return
+            }
             if Review.isMuteCommand(text) { muteLastRemark(); return }
             noteEngagement()
             askVoice(text, mode: .voice)
@@ -554,6 +771,10 @@ final class Coordinator {
     private func askVoice(_ q: String, mode: ReplyMode) {
         resetInFlight()
         let quote = mode == .explain ? nil : takeQuote()
+        replyID += 1
+        let rid = replyID
+        speechMutedForReply = false
+        captionDismissed = false
         speechOut.begin()
         voiceReplyDone = false
         activeRemark = nil
@@ -562,30 +783,50 @@ final class Coordinator {
         avatar.mood = .thinking
         conversation.ask(q, mode: mode, replyingTo: quote, handlers: .init(
             onDelta: { [weak self] full in
+                guard let self, self.replyID == rid else { return }
                 let lead = ReplyParts(full, streaming: true).lead
                 guard !lead.isEmpty else { return }
-                self?.avatar.mood = .speaking
-                self?.caption.show(lead)
-                self?.speechOut.feed(fullText: lead)
+                if !self.speechMutedForReply {
+                    self.avatar.mood = .speaking
+                    self.speechOut.feed(fullText: lead)
+                }
+                if !self.captionDismissed { self.caption.show(lead) }
             },
             onFinish: { [weak self] full in
-                guard let self else { return }
+                guard let self, self.replyID == rid else { return }
                 self.thread.add(.her, .answer, text: full)
                 let parts = ReplyParts(full)
-                // The caption can't be clicked: the details wait in the chat window.
-                self.caption.show(parts.details == nil ? parts.lead
-                                  : parts.lead + L10n.s("（详情在聊天窗口）", " (details in the chat window)"))
+                if !self.captionDismissed {
+                    // The caption can't be clicked: the details wait in the chat window.
+                    self.caption.show(parts.details == nil ? parts.lead
+                                      : parts.lead + L10n.s("（详情在聊天窗口）", " (details in the chat window)"))
+                }
                 self.voiceReplyDone = true
-                self.speechOut.finish()   // onIdle schedules the fade once speech ends
+                if !self.speechMutedForReply {
+                    self.speechOut.finish()   // onIdle schedules the fade once speech ends
+                } else {
+                    self.avatar.mood = .idle
+                    if self.caption.isVisible {
+                        self.caption.scheduleHide(after: self.configStore.config.ui.captionLingerSeconds)
+                    }
+                    if !self.isUserBusy { self.flushPendingRemark() }
+                }
             },
             onError: { [weak self] err in
-                self?.avatar.mood = .idle
-                self?.voiceReplyDone = true
-                self?.speechOut.stop()
-                self?.caption.show("⚠︎ " + err)
-                self?.caption.scheduleHide(after: 4)
+                guard let self, self.replyID == rid else { return }
+                self.avatar.mood = .idle
+                self.voiceReplyDone = true
+                self.speechOut.stop()
+                if !self.captionDismissed {
+                    self.caption.show("⚠︎ " + err)
+                    self.caption.scheduleHide(after: 4)
+                }
             },
-            onTool: { [weak self] line in self?.caption.show(line) },
+            onTool: { [weak self] line in
+                guard let self, self.replyID == rid else { return }
+                if !self.captionDismissed { self.caption.show(line) }
+                self.avatar.mood = .thinking
+            },
             approve: { [weak self] risk, summary in await self?.approve(risk, summary) ?? false }
         ))
     }

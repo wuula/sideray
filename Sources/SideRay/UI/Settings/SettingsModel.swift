@@ -56,6 +56,21 @@ final class SettingsModel: ObservableObject {
     var usage: () -> UsageProfile = { .fallback }
     /// Re-run the thinking check for the watcher model (also runs by itself when the model changes).
     var retuneThinking: () -> Void = {}
+    /// Preset & fetched model IDs for the main provider.
+    @Published var fetchedModels: [String] = []
+    @Published var fetchingModels = false
+    @Published var fetchModelsStatus: String?
+    /// Daily / 7-day token and call usage.
+    @Published var usageToday: UsageTracker.DayUsage = UsageTracker.shared.today()
+    @Published var usageWeek: UsageTracker.DayUsage = UsageTracker.shared.last7Days()
+    /// Recent proactive observations (calls + skips).
+    @Published var observations: [Watcher.Observation] = []
+    var observationsProvider: () -> [Watcher.Observation] = { [] }
+    /// Update checker state.
+    @Published var updateStatus: String?
+    @Published var updateURL: URL?
+    @Published var checkingUpdate = false
+    var checkForUpdatesAction: () async -> Result<UpdateChecker.UpdateInfo?, Error> = { .success(nil) }
 
     /// One-off actions that used to live in the menu bar.
     struct Actions {
@@ -63,6 +78,7 @@ final class SettingsModel: ObservableObject {
         var review: () -> Void = {}
         var permissions: () -> Void = {}
         var exportKeyframe: () -> Void = {}
+        var exportDiagnostics: () -> Void = {}
     }
     var actions = Actions()
 
@@ -455,6 +471,82 @@ extension SettingsModel {
     var backupModel: String {
         get { config.roles.chat.fallbacks?.first?.model ?? "" }
         set { setBackup(url: backupURL, model: newValue) }
+    }
+
+    // MARK: Presets, models, usage, observations & updates
+
+    func applyPreset(_ preset: ProviderPreset) {
+        fetchedModels = []
+        fetchModelsStatus = nil
+        editMain {
+            $0.type = preset.type
+            $0.baseURL = preset.baseURL
+            $0.supportsVision = preset.supportsVision
+            $0.supportsTools = true
+        }
+        if !preset.defaultModel.isEmpty {
+            mainModel = preset.defaultModel
+        }
+        saveNow()
+    }
+
+    func fetchMainModels() {
+        saveNow()
+        fetchingModels = true
+        fetchModelsStatus = nil
+        let type = mainType
+        let url = mainURL
+        let key = KeyStore.apiKey(for: mainProvider)
+        let headers = config.providers[mainProvider]?.headers ?? [:]
+        Task { [weak self] in
+            defer { self?.fetchingModels = false }
+            do {
+                let list = try await ModelCatalog.fetch(type: type, baseURL: url, apiKey: key, headers: headers)
+                self?.fetchedModels = list
+                self?.fetchModelsStatus = list.isEmpty
+                    ? L10n.s("未返回模型列表", "No models returned")
+                    : L10n.s("已获取 \(list.count) 个模型", "Fetched \(list.count) models")
+            } catch {
+                self?.fetchModelsStatus = L10n.s("拉取失败：\(String(describing: error).prefix(100))",
+                                                 "Fetch failed: \(String(describing: error).prefix(100))")
+            }
+        }
+    }
+
+    func refreshUsageSummary() {
+        usageToday = UsageTracker.shared.today()
+        usageWeek = UsageTracker.shared.last7Days()
+    }
+
+    func resetTodayUsage() {
+        UsageTracker.shared.resetToday()
+        refreshUsageSummary()
+    }
+
+    func refreshObservations() {
+        observations = observationsProvider()
+    }
+
+    func checkForUpdates() {
+        guard !checkingUpdate else { return }
+        checkingUpdate = true
+        updateStatus = L10n.s("正在检查更新…", "Checking for updates…")
+        updateURL = nil
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.checkingUpdate = false }
+            switch await self.checkForUpdatesAction() {
+            case .success(let info?):
+                self.updateStatus = L10n.s("发现新版本 v\(info.version)", "Update available: v\(info.version)")
+                self.updateURL = info.url
+            case .success(nil):
+                self.updateStatus = L10n.s("已是最新版（v\(UpdateChecker.currentVersion)）", "Up to date (v\(UpdateChecker.currentVersion))")
+                self.updateURL = nil
+            case .failure(let err):
+                self.updateStatus = L10n.s("检查失败：\(String(describing: err).prefix(80))", "Check failed: \(String(describing: err).prefix(80))")
+                self.updateURL = nil
+            }
+        }
     }
 
     private func editMain(_ f: (inout ProviderConfig) -> Void) {

@@ -14,6 +14,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     /// Unread messages in the chat thread, and how to open it.
     var chatUnread: () -> Int = { 0 }
     var onChat: (() -> Void)?
+    /// Non-nil when proactive watching is paused by today's budget cap.
+    var budgetPaused: () -> String? = { nil }
+    /// Newer GitHub Release available, if any.
+    var availableUpdate: () -> UpdateChecker.UpdateInfo? = { nil }
 
     init(state: AppState, configStore: ConfigStore, perception: PerceptionHub, showOnboarding: @escaping () -> Void) {
         self.state = state
@@ -105,8 +109,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if configStore.lastError != nil {
             menu.addItem(disabled(L10n.s("⚠︎ config.json 解析失败，沿用上次的配置", "⚠︎ Failed to parse config.json, using previous config")))
         }
+        if let budget = budgetPaused() {
+            menu.addItem(action(L10n.s("⚠︎ \(budget)，点此调整上限…", "⚠︎ \(budget) — adjust limit…"), #selector(openSettings)))
+        }
         for (name, reason) in ProviderHealth.shared.outages().sorted(by: { $0.key < $1.key }) {
             menu.addItem(disabled(L10n.s("⚠︎ \(name) 暂不可用（\(reason)），正在用备用", "⚠︎ \(name) unavailable (\(reason)), using fallback")))
+        }
+        if let upd = availableUpdate() {
+            menu.addItem(action(L10n.s("↑ 有新版本 v\(upd.version)，前往下载…", "↑ Update available: v\(upd.version)…"), #selector(openUpdate)))
         }
         menu.addItem(.separator())
 
@@ -122,13 +132,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.insertItem(chatItem, at: 1)
         menu.insertItem(.separator(), at: 2)
         menu.addItem(toggle)
-        let shares = shareStatus()
-        if shares.enabled || shares.total > 0 {
-            menu.addItem(action(shares.unread > 0
-                                ? L10n.s("SideRay 给你留了 \(shares.unread) 条…", "Shared by SideRay (\(shares.unread) new)…")
-                                : L10n.s("SideRay 给你留的…", "Shared by SideRay…"),
-                                #selector(openShares)))
-        }
         let settingsItem = action(L10n.s("设置…", "Settings…"), #selector(openSettings))
         settingsItem.keyEquivalent = ","
         menu.addItem(settingsItem)
@@ -145,6 +148,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func openSettings() { onSettings?() }
     @objc private func openShares() { onShares?() }
     @objc private func openChat() { onChat?() }
+    @objc private func openUpdate() { if let url = availableUpdate()?.url { NSWorkspace.shared.open(url) } }
     @objc private func quit() { NSApp.terminate(nil) }
 
     /// Reveal the latest keyframe in Finder (debug aid; called from the settings window).

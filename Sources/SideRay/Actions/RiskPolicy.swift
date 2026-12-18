@@ -38,11 +38,27 @@ enum RiskPolicy {
         #"\b(drop|truncate)\s+(table|database)\b"#, #"\bdelete\s+from\b"#,
         #"\bdefaults\s+(write|delete)\b"#, #"\bcrontab\s+-r\b"#,
         #"\bosascript\b"#,                                        // nested automation: treat as opaque
+        // Inline interpreters, subshells, and dynamic execution (classic prompt-injection bypasses).
+        #"\bpython[0-9.]*\s+(?:[^;&|]*\s)?-[a-z]*c\b"#,
+        #"\b(?:node|deno|bun|ruby|perl|php|lua|swift)\s+(?:[^;&|]*\s)?(?:-e|--eval|--execute)\b"#,
+        #"(^|[;&|]\s*|\s)(?:ba|z|da|fi|k|c)?sh\s+(?:[^;&|]*\s)?-c\b"#,
+        #"\|\s*(?:ba|z|da|fi|k|c)?sh\b"#,
+        #"\|\s*(?:python[0-9.]*|node|ruby|perl|php)\b"#,
+        #"(^|[;&|]\s*|\s)(?:eval|exec|xargs|source)\b"#,
+        // In-place file mutation, credential stores, and outward network writes.
+        #"\bsed\s+(?:[^;&|]*\s)?-i\b"#,
+        #"\bawk\b[^;&|]*\bsystem\s*\("#,
+        #"(^|[;&|]\s*|\s)tee\s"#,
+        #"\bln\s+(?:[^;&|]*\s)?-[a-z]*f"#,
+        #"\bcurl\b[^;&|]*(?:\s(?:-X|--request)\s*(?:POST|PUT|DELETE|PATCH)\b|\s(?:-d|--data|--data-raw|--data-binary|--data-urlencode|-F|--form|-T|--upload-file)\b)"#,
+        #"\bwget\b[^;&|]*(?:--post-data|--post-file|--method)"#,
+        #"(^|[;&|]\s*|\s)(?:ssh|scp|sftp|rsync|nc|ncat|telnet)\s"#,
+        #"(^|[;&|]\s*|\s)(?:security|tccutil|dscl)\s"#,
     ].map { try! NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
 
     private static let safeShellCommands: Set<String> = [
         "ls", "pwd", "cat", "head", "tail", "less", "wc", "grep", "rg", "find", "which", "whoami", "date", "echo",
-        "ps", "top", "df", "du", "file", "stat", "uname", "sw_vers", "env", "printenv", "diff", "sort", "uniq",
+        "ps", "top", "df", "du", "file", "stat", "uname", "sw_vers", "printenv", "diff", "sort", "uniq",
         "tree", "mdfind", "mdls", "pbpaste", "uptime", "id", "jq", "lsof", "netstat", "ping", "dig", "nslookup",
     ]
     private static let safeGitSubcommands: Set<String> = ["status", "log", "diff", "show", "branch", "remote", "blame"]
@@ -52,6 +68,8 @@ enum RiskPolicy {
         let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"(&|[0-9])?>>?\s*/dev/null"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: "2>&1", with: " ")
+        // Command substitution can hide arbitrary commands from static checks → require confirmation.
+        if cmd.contains("$(") || cmd.contains("`") { return .high }
         let full = NSRange(cmd.startIndex..., in: cmd)
         if highShell.contains(where: { $0.firstMatch(in: cmd, range: full) != nil }) { return .high }
         if cmd.contains("find") && (cmd.contains("-delete") || cmd.contains("-exec")) { return .high }
@@ -60,10 +78,11 @@ enum RiskPolicy {
             $0.trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty }
         // Any remaining redirect writes a file → never "safe" (">>" appends are normal, ">" is caught above as high).
-        if cmd.contains(">") || cmd.contains("$(") || cmd.contains("`") { return .normal }
+        if cmd.contains(">") { return .normal }
         let allSafe = !segments.isEmpty && segments.allSatisfy { seg in
             let words = seg.split(separator: " ").map(String.init)
             guard let first = words.first else { return true }
+            if first == "env" { return words.count == 1 }
             if first == "git", words.count > 1 { return safeGitSubcommands.contains(words[1]) }
             return safeShellCommands.contains(first)
         }

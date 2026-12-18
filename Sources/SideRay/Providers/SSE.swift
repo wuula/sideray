@@ -51,19 +51,24 @@ enum HTTPStreaming {
     static func run<D: StreamDecoder & Sendable>(
         _ request: URLRequest, decoder: D, label: String
     ) -> AsyncThrowingStream<LLMEvent, Error> {
-        AsyncThrowingStream { continuation in
+        let usageKind = UsageContext.kind
+        return AsyncThrowingStream { continuation in
             let task = Task {
                 let start = Date()
                 var firstToken: Date?
                 var decoder = decoder
                 var parser = SSEParser()
                 var finished = false
+                var usageRecorded = false
+                var got200 = false
                 func emit(_ events: [LLMEvent]) {
                     for e in events {
                         switch e {
                         case .textDelta, .toolCall: if firstToken == nil { firstToken = Date() }
                         case .done(let usage, let stop):
                             finished = true
+                            usageRecorded = true
+                            UsageTracker.shared.record(kind: usageKind, usage: usage)
                             let ttft = firstToken.map { Int($0.timeIntervalSince(start) * 1000) } ?? -1
                             Metrics.log("llm", ["provider": label, "ttft_ms": ttft,
                                                 "total_ms": Int(Date().timeIntervalSince(start) * 1000),
@@ -90,6 +95,7 @@ enum HTTPStreaming {
                         for try await l in bytes.lines { body += l; if body.count > 2000 { break } }
                         throw LLMError.http(status: http.statusCode, body: body)
                     }
+                    got200 = true
                     for try await l in bytes.lines {
                         try Task.checkCancellation()
                         if let (event, data) = parser.line(l) {
@@ -97,10 +103,14 @@ enum HTTPStreaming {
                         }
                     }
                     if !finished { emit(decoder.finish()) }
+                    if !usageRecorded { UsageTracker.shared.record(kind: usageKind, usage: .init()) }
                     continuation.finish()
                 } catch {
-                    // Consumer stopped reading (early exit / superseded) — not a failure, don't log it.
+                    // Consumer stopped reading (early exit / superseded) — still count the billable HTTP 200 call.
                     let cancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
+                    if got200 && !usageRecorded {
+                        UsageTracker.shared.record(kind: usageKind, usage: .init())
+                    }
                     if !cancelled { Metrics.log("llm_error", ["provider": label, "error": String(describing: error).prefix(300).description]) }
                     continuation.finish(throwing: error)
                 }

@@ -192,12 +192,26 @@ private struct GeneralTab: View {
             RaySection(L10n.s("快捷键", "Shortcuts")) {
                 LabeledContent(L10n.s("打字提问", "Type a question")) { HotkeyRecorder(combo: $model.config.hotkeys.inputBar, suspend: model.suspendHotkeys) }
                 LabeledContent(L10n.s("暂停 / 恢复观察", "Pause / resume watching")) { HotkeyRecorder(combo: $model.config.hotkeys.togglePause, suspend: model.suspendHotkeys) }
+                LabeledContent(L10n.s("打断语音", "Stop speaking")) { HotkeyRecorder(combo: $model.config.hotkeys.stopSpeech, suspend: model.suspendHotkeys) }
                 LabeledContent(L10n.s("语音提问", "Voice question")) { Text(L10n.s("按住右 ⌥ 说话", "Hold right ⌥ to talk")).foregroundStyle(.secondary) }
             }
             RaySection(L10n.s("工具", "Tools")) {
                 LabeledContent(L10n.s("今日小结", "Daily debrief")) { Button(L10n.s("生成", "Generate")) { model.actions.debrief() } }
                 LabeledContent(L10n.s("复盘最近 7 天的主动发言", "Review last 7 days of remarks")) { Button(L10n.s("开始…", "Start…")) { model.actions.review() } }
                 LabeledContent(L10n.s("权限", "Permissions")) { Button(L10n.s("检查…", "Check…")) { model.actions.permissions() } }
+                LabeledContent(L10n.s("脱敏诊断报告", "Sanitized diagnostics")) { Button(L10n.s("导出…", "Export…")) { model.actions.exportDiagnostics() } }
+                LabeledContent(L10n.s("软件更新（当前 v\(UpdateChecker.currentVersion)）", "Updates (v\(UpdateChecker.currentVersion))")) {
+                    HStack(spacing: 8) {
+                        if let status = model.updateStatus {
+                            Text(status).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let url = model.updateURL {
+                            Button(L10n.s("前往下载", "Download")) { NSWorkspace.shared.open(url) }.buttonStyle(.link)
+                        }
+                        Button(model.checkingUpdate ? "…" : L10n.s("检查更新", "Check")) { model.checkForUpdates() }
+                            .disabled(model.checkingUpdate)
+                    }
+                }
                 LabeledContent(L10n.s("更多设置", "Advanced config")) { Button(L10n.s("打开配置文件", "Open config.json")) { model.openConfigFile() } }
             }
         }
@@ -459,8 +473,8 @@ private struct ProactiveTab: View {
                 if model.config.watcher.companion.enabled {
                     HelpToggleRow(title: L10n.s("分享有意思的东西", "Share interesting finds"),
                                   subtitle: model.config.memory.enabled
-                                      ? L10n.s("偶尔把和你兴趣有关的文章、视频放进菜单栏，不弹出打扰",
-                                               "Occasionally leaves articles or videos in the menu bar — no popups")
+                                      ? L10n.s("闲聊时顺手给你带文章或视频：弹出摘要并朗读，点一下查看详情（暂停观察时不推送）",
+                                               "Brings articles or videos into casual chat: speaks a short summary with a clickable card (paused when watching is paused)")
                                       : L10n.s("需要先在“记忆”页打开长期记忆，它才知道你对什么感兴趣",
                                                "Enable Long-Term Memory first so she knows your interests"),
                                   help: .shares, isOn: $model.config.watcher.companion.sharesEnabled)
@@ -507,6 +521,88 @@ private struct ProactiveTab: View {
                               isOn: $model.config.watcher.preSendCheck)
                 }
             }
+            ObservationsSection(model: model)
+        }
+    }
+}
+
+private struct ObservationsSection: View {
+    @ObservedObject var model: SettingsModel
+    @StateObject private var expanded = Local(false)
+
+    var body: some View {
+        RaySection {
+            HStack {
+                Toggle(L10n.s("最近观察记录（\(model.observations.count)）", "Recent observations (\(model.observations.count))"), isOn: $expanded.v)
+                Spacer()
+                if expanded.v {
+                    Button(L10n.s("刷新", "Refresh")) { model.refreshObservations() }
+                        .controlSize(.small)
+                }
+            }
+            if expanded.v {
+                if model.observations.isEmpty {
+                    Text(L10n.s("本次启动还没有观察记录。正常使用一会儿再点刷新即可看到她每次“看了什么、为什么说话或沉默”。",
+                                "No observations yet since launch. Use your Mac for a moment and refresh to see why she spoke or stayed quiet."))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(model.observations.prefix(15)) { o in
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(Self.badge(o.outcome))
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Capsule().fill(Self.color(o.outcome).opacity(0.16)))
+                                    .foregroundStyle(Self.color(o.outcome))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(o.ts.formatted(date: .omitted, time: .shortened))
+                                            .font(.caption2).foregroundStyle(.tertiary)
+                                        Text(o.trigger).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                        if !o.app.isEmpty {
+                                            Text("· \(o.app)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        if let ms = o.latencyMs {
+                                            Text("· \(ms)ms").font(.caption2).foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                    Text(o.summary).font(.caption).lineLimit(2).textSelection(.enabled)
+                                    if let d = o.detail, !d.isEmpty {
+                                        Text(d).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
+                }
+            }
+        } footer: {
+            Text(L10n.s("只在内存中保留最近 30 条，用来排查“为什么没提醒 / 为什么被拦截”。",
+                        "Keeps the last 30 proactive checks in memory to explain why she spoke, stayed quiet, or was gated."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { model.refreshObservations() }
+        .onChange(of: expanded.v) { _, on in if on { model.refreshObservations() } }
+    }
+
+    private static func badge(_ o: Watcher.Observation.Outcome) -> String {
+        switch o {
+        case .spoke: L10n.s("开口", "Spoke")
+        case .silent: L10n.s("沉默", "Silent")
+        case .blocked: L10n.s("拦截", "Gated")
+        case .skipped: L10n.s("跳过", "Skipped")
+        case .error: L10n.s("出错", "Error")
+        }
+    }
+
+    private static func color(_ o: Watcher.Observation.Outcome) -> Color {
+        switch o {
+        case .spoke: .green
+        case .silent: .secondary
+        case .blocked: .orange
+        case .skipped: .blue
+        case .error: .red
         }
     }
 }
@@ -786,12 +882,38 @@ private struct ModelsTab: View {
     var body: some View {
         RayPage(page: .models) {
             RaySection {
+                LabeledContent(L10n.s("快速预设", "Preset")) {
+                    Menu(ProviderPreset.matching(baseURL: model.mainURL, type: model.mainType)?.name
+                         ?? L10n.s("选择常用服务商…", "Choose a provider…")) {
+                        ForEach(ProviderPreset.all) { p in
+                            Button(p.name) { model.applyPreset(p) }
+                        }
+                    }
+                    .fixedSize()
+                }
                 LabeledContent("Base URL") {
                     TextField("", text: $model.mainURL, prompt: Text("https://api.example.com/v1")).labelsHidden()
                 }
                 KeyField(model: model, provider: model.mainProvider, draft: key)
                 LabeledContent(L10n.s("模型 ID", "Model ID")) {
-                    TextField("", text: $model.mainModel, prompt: Text(L10n.s("例如 deepseek-chat", "e.g. gpt-4o / claude-sonnet"))).labelsHidden()
+                    HStack(spacing: 6) {
+                        TextField("", text: $model.mainModel, prompt: Text(L10n.s("例如 deepseek-chat", "e.g. gpt-4o / claude-sonnet"))).labelsHidden()
+                        if !model.fetchedModels.isEmpty {
+                            Menu {
+                                ForEach(model.fetchedModels, id: \.self) { id in
+                                    Button(id) { model.mainModel = id }
+                                }
+                            } label: { Image(systemName: "chevron.down.circle") }
+                                .menuStyle(.borderlessButton).fixedSize()
+                                .help(L10n.s("选择已拉取的模型", "Pick fetched model"))
+                        }
+                        Button(model.fetchingModels ? "…" : L10n.s("拉取列表", "Fetch")) { model.fetchMainModels() }
+                            .disabled(model.fetchingModels)
+                            .controlSize(.small)
+                    }
+                }
+                if let fs = model.fetchModelsStatus {
+                    Text(fs).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 HStack {
                     Button(L10n.s("测速", "Test Speed")) { model.testLatency(.watcher) }
@@ -801,6 +923,7 @@ private struct ModelsTab: View {
                     Text(t).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
+            UsageBudgetSection(model: model)
             RaySection {
                 Toggle(L10n.s("更多选项", "More options"), isOn: $more.v)
                 if more.v {
@@ -861,6 +984,52 @@ private struct ModelsTab: View {
                 }
             }
         }
+    }
+}
+
+private struct UsageBudgetSection: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        let t = model.usageToday
+        let w = model.usageWeek
+        RaySection {
+            LabeledContent(L10n.s("今日调用", "Today's calls")) {
+                Text(L10n.s("共 \(t.calls) 次（主动 \(t.watcherCalls) · 对话 \(t.chatCalls)）",
+                            "\(t.calls) total (\(t.watcherCalls) proactive · \(t.chatCalls) chat)"))
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent(L10n.s("今日 Token", "Today's tokens")) {
+                Text(L10n.s("\(UsageTracker.formatTokens(t.totalTokens))（输入 \(UsageTracker.formatTokens(t.inputTokens)) · 输出 \(UsageTracker.formatTokens(t.outputTokens)) · 缓存 \(UsageTracker.formatTokens(t.cacheReadTokens))）",
+                            "\(UsageTracker.formatTokens(t.totalTokens)) (in \(UsageTracker.formatTokens(t.inputTokens)) · out \(UsageTracker.formatTokens(t.outputTokens)) · cached \(UsageTracker.formatTokens(t.cacheReadTokens)))"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            LabeledContent(L10n.s("近 7 天累计", "Last 7 days")) {
+                Text(L10n.s("\(w.calls) 次 · \(UsageTracker.formatTokens(w.totalTokens)) tokens",
+                            "\(w.calls) calls · \(UsageTracker.formatTokens(w.totalTokens)) tokens"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            LabeledContent(L10n.s("每日主动调用上限（0 = 不限）", "Daily proactive call cap (0 = off)")) {
+                TextField("", value: $model.config.watcher.maxDailyCalls, format: .number)
+                    .labelsHidden().multilineTextAlignment(.trailing).frame(width: 90)
+            }
+            LabeledContent(L10n.s("每日 Token 上限（0 = 不限）", "Daily token cap (0 = off)")) {
+                TextField("", value: $model.config.watcher.maxDailyTokens, format: .number)
+                    .labelsHidden().multilineTextAlignment(.trailing).frame(width: 110)
+            }
+            HStack {
+                Button(L10n.s("刷新", "Refresh")) { model.refreshUsageSummary() }.controlSize(.small)
+                Button(L10n.s("清零今日计数", "Reset Today")) { model.resetTodayUsage() }.controlSize(.small)
+                Spacer()
+            }
+        } header: {
+            Text(L10n.s("用量与每日上限", "Usage & Daily Guardrails"))
+        } footer: {
+            Text(L10n.s("达到上限后只暂停后台主动观察，不会拦截你主动发起的提问。统计仅保存在本机 ~/.sideray/usage.json。",
+                        "Hitting a daily cap pauses background watching only — your own questions are never blocked. Stored locally in ~/.sideray/usage.json."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { model.refreshUsageSummary() }
     }
 }
 

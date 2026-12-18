@@ -53,6 +53,10 @@ enum ChatReason: Equatable, Sendable {
 /// Code-level rules for small talk, separate from the reminder gate (own budget, own backoff).
 struct CompanionGate {
     var config: CompanionConfig
+    /// Explicit user pace preference (-2 = much more active … +2 = much quieter).
+    var paceOffset = 0
+    /// Explicit override for small talk during focused work: nil = adaptive, true = allow, false = block.
+    var chatDuringWorkOverride: Bool? = nil
     private(set) var spokenAt: [Date] = []
     /// "Not welcome" signals (Esc = 2); engagement resets it. Not replying isn't one: a friend who didn't answer
     /// was usually just busy, and backing off on silence made her drift away from people who like the company.
@@ -69,13 +73,13 @@ struct CompanionGate {
     private(set) var focusDismissedAt: [Date] = []
 
     static let maxBackoffDoublings = 3
-    /// Replies this recent shorten the gap (each one: base / (1 + n), at most 2 counted, never below the floor).
+    /// Replies this recent shorten the gap (each one: base / (1 + n), up to 4 counted, never below the floor).
     static let warmWindow: TimeInterval = 3 * 3600
-    static let maxWarmth = 2
-    static let gapFloorMinutes: Double = 10
+    static let maxWarmth = 4
+    static let gapFloorMinutes: Double = 5
     /// Each reply today adds this many remarks to the day's budget, up to `maxPerDay × budgetCeiling`.
     static let budgetPerReply = 2
-    static let budgetCeiling = 2
+    static let budgetCeiling = 3
     /// Don't chat right after any other remark. Kept well below `patienceSeconds`, or a moment that arrives just
     /// after a reminder runs out of patience before the gap even ends.
     static let afterRemarkGap: TimeInterval = 120
@@ -124,25 +128,53 @@ struct CompanionGate {
         min(Self.maxWarmth, repliedAt.filter { (0..<Self.warmWindow).contains(now.timeIntervalSince($0)) }.count)
     }
 
-    /// Current minimum gap since the last small-talk remark: after an Esc, base × 2^streak (capped); otherwise
-    /// base / (1 + recent replies), not below the floor (or the base itself, if that's lower). Late at night (by the
-    /// user's own rhythm) twice that: she still talks if they're up, just less.
+    /// Current minimum gap since the last small-talk remark: after a dismissal, base × 2^streak (capped); otherwise
+    /// base / (1 + recent replies), scaled by explicit `paceOffset`, not below the floor (or the base itself, if lower).
+    /// Late at night (by the user's own rhythm) twice that: she still talks if they're up, just less.
     func currentGap(now: Date = Date(), night: Bool = false) -> TimeInterval {
         let base = config.minGapMinutes * 60
-        let gap: TimeInterval
+        var gap: TimeInterval
         if streak > 0 {
             gap = base * pow(2, Double(min(streak, Self.maxBackoffDoublings)))
         } else {
             let warm = base / Double(1 + warmth(now: now))
             gap = min(base, max(Self.gapFloorMinutes * 60, warm))
         }
+        if paceOffset < 0 {
+            let floor = min(base, 3 * 60)
+            gap = max(floor, gap * pow(0.6, Double(-paceOffset)))
+        } else if paceOffset > 0 {
+            gap = gap * pow(1.6, Double(paceOffset))
+        }
         return night ? gap * 2 : gap
     }
 
-    /// Today's small-talk budget: base + `budgetPerReply` per reply today, capped at base × `budgetCeiling`.
+    /// Effective mean interval (minutes) for ambient small talk: tracks warmth and explicit pace instead of staying fixed.
+    func ambientMean(now: Date = Date(), night: Bool = false) -> Double {
+        guard config.ambientMeanMinutes > 0 else { return 0 }
+        let base = config.ambientMeanMinutes
+        let gapMin = currentGap(now: now, night: night) / 60
+        let ratio = config.minGapMinutes > 0 ? base / config.minGapMinutes : 1.5
+        let floor = min(base, paceOffset < 0 ? 6.0 : 12.0)
+        return min(180, max(floor, gapMin * ratio))
+    }
+
+    /// Today's small-talk budget: base + `budgetPerReply` per reply today, scaled by `paceOffset`.
     func dailyBudget(now: Date = Date(), calendar: Calendar = .current) -> Int {
         let replies = repliedAt.filter { calendar.isDate($0, inSameDayAs: now) }.count
-        return min(config.maxPerDay * Self.budgetCeiling, config.maxPerDay + Self.budgetPerReply * replies)
+        if paceOffset > 0 {
+            let reduced = max(1, config.maxPerDay / (1 + paceOffset))
+            return min(config.maxPerDay, reduced + replies)
+        }
+        let bonus = max(0, -paceOffset) * max(1, config.maxPerDay / 2)
+        let ceiling = Self.budgetCeiling + max(0, -paceOffset)
+        return min(config.maxPerDay * ceiling, config.maxPerDay + bonus + Self.budgetPerReply * replies)
+    }
+
+    /// Clear recent backoff / daily mute when the user explicitly asks her to be more active.
+    mutating func clearBackoff() {
+        streak = 0
+        mutedDay = nil
     }
 
     /// `workedFor`: length of the current work stretch (`FocusTracker.workedFor`); `night`: late by the user's own
@@ -155,7 +187,12 @@ struct CompanionGate {
         if s.inMeeting { return .block("in meeting") }
         if s.isFullscreen { return .block("fullscreen") }
         if s.isTyping { return .block("typing") }
-        if config.quietWhenFocused, !focusWelcome(now: now), let why = Self.deepWorkBlock(workedFor: workedFor) {
+        let enforceFocus: Bool = switch chatDuringWorkOverride {
+        case .some(true): false
+        case .some(false): true
+        case .none: config.quietWhenFocused && !focusWelcome(now: now) && paceOffset >= 0
+        }
+        if enforceFocus, let why = Self.deepWorkBlock(workedFor: workedFor) {
             return .block(why)
         }
         if let last = lastAnyRemark, now.timeIntervalSince(last) < Self.afterRemarkGap { return .block("just spoke") }

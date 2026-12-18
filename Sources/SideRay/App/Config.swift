@@ -299,6 +299,7 @@ struct HotkeyConfig: Codable, Equatable, Sendable {
     var togglePause = "ctrl+option+p"
     var pushToTalk = "rightOption"
     var realtime = "ctrl+option+space"
+    var stopSpeech = "ctrl+option+s"
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -308,6 +309,7 @@ struct HotkeyConfig: Codable, Equatable, Sendable {
         togglePause = try c.value(.togglePause, default: d.togglePause)
         pushToTalk = try c.value(.pushToTalk, default: d.pushToTalk)
         realtime = try c.value(.realtime, default: d.realtime)
+        stopSpeech = try c.value(.stopSpeech, default: d.stopSpeech)
     }
 }
 
@@ -454,13 +456,17 @@ struct WatcherConfig: Codable, Equatable, Sendable {
     var debriefTime: String? = "18:30"
     /// Max wait for the chat model's `needsDeepLook` second look; on timeout/failure the first verdict stands.
     var deepLookTimeoutSeconds: Double = 12
+    /// Daily proactive call cap (0 = unlimited). Never blocks user-initiated chat.
+    var maxDailyCalls: Int = 400
+    /// Daily total token cap across proactive checks (0 = unlimited). Never blocks user-initiated chat.
+    var maxDailyTokens: Int = 2_000_000
     /// Friend mode: unprompted small talk at natural moments (optional, off by default).
     var companion = CompanionConfig()
 
     private enum CodingKeys: String, CodingKey {
         case enabled, appSettleSeconds, heartbeatMinutes, minCallIntervalSeconds, idleStopSeconds, sampleSilentRate
         case maxTokens, errorRadar, preSendCheck, preSendPauseSeconds, dailyGoalPrompt, debriefTime
-        case deepLookTimeoutSeconds, companion, tips
+        case deepLookTimeoutSeconds, maxDailyCalls, maxDailyTokens, companion, tips
     }
 
     init() {}
@@ -481,6 +487,8 @@ struct WatcherConfig: Codable, Equatable, Sendable {
         preSendPauseSeconds = try c.value(.preSendPauseSeconds, default: d.preSendPauseSeconds)
         dailyGoalPrompt = try c.value(.dailyGoalPrompt, default: d.dailyGoalPrompt)
         deepLookTimeoutSeconds = try c.value(.deepLookTimeoutSeconds, default: d.deepLookTimeoutSeconds)
+        maxDailyCalls = try c.value(.maxDailyCalls, default: d.maxDailyCalls)
+        maxDailyTokens = try c.value(.maxDailyTokens, default: d.maxDailyTokens)
         debriefTime = c.contains(.debriefTime) ? try c.decodeIfPresent(String.self, forKey: .debriefTime) : d.debriefTime
     }
 
@@ -501,6 +509,8 @@ struct WatcherConfig: Codable, Equatable, Sendable {
         try c.encode(dailyGoalPrompt, forKey: .dailyGoalPrompt)
         try c.encode(debriefTime, forKey: .debriefTime)
         try c.encode(deepLookTimeoutSeconds, forKey: .deepLookTimeoutSeconds)
+        try c.encode(maxDailyCalls, forKey: .maxDailyCalls)
+        try c.encode(maxDailyTokens, forKey: .maxDailyTokens)
         try c.encode(companion, forKey: .companion)
     }
 }
@@ -529,11 +539,12 @@ struct CompanionConfig: Codable, Equatable, Sendable {
     var quietWhenFocused = true
     /// Moved to another site/app and stayed 20 s → a task-boundary moment, at most once per this many minutes. 0 = off.
     var switchMinutes: Double = 0
-    /// P8: now and then leave a link / video card about one of the user's interests in the inbox (no popup).
+    /// P8: now and then share a link / video card about one of the user's interests (pops up like small talk).
     var sharesEnabled = false
-    var sharesPerDay = 2
-    /// Minimum gap between two delivered shares; doubles per unopened / disliked share (up to 8×).
-    var shareGapHours: Double = 4
+    /// Starting daily budget (expands dynamically up to 3× as the user clicks/likes shares).
+    var sharesPerDay = 4
+    /// Starting gap between shares in hours (shortens down to 15 min when clicked/liked; doubles on ignore/dislike).
+    var shareGapHours: Double = 1
     /// Small talk may come with a picture (web photo, or AI-drawn when `roles.image` is set up).
     var chatImages = false
     /// Starting point only: replies to picture remarks raise it, Esc lowers it (`ChatImageBudget.limit`).

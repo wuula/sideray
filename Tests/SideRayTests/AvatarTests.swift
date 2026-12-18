@@ -256,3 +256,18 @@ import UniformTypeIdentifiers
         #expect(AvatarSkin.files(in: ["idle.png", "happy.gif"])["happy"] == "happy.gif")
     }
 }
+
+@Suite struct ThinkingIndicatorTests {
+    @Test func dotsRippleInTurn() {
+        // Each dot rises and settles once per 1.2 s cycle, the next one a little later.
+        for i in 0..<3 {
+            let values = stride(from: 0.0, to: 1.2, by: 0.01).map { ThinkingBubble.wave(t: $0, index: i) }
+            #expect(values.allSatisfy { $0 >= 0 && $0 <= 1 })
+            #expect(values.max()! > 0.99)
+            #expect(values.contains(0))
+        }
+        // At the first dot's peak the third hasn't started yet.
+        #expect(ThinkingBubble.wave(t: 0.24, index: 0) > 0.99)
+        #expect(ThinkingBubble.wave(t: 0.24, index: 2) == 0)
+    }
+}
