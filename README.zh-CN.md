@@ -150,6 +150,7 @@ open build/SideRay.app
 ## 社区（Community）
 
 - [LINUX DO](https://linux.do/)
+- [Reddit (r/SideProject)](https://www.reddit.com/r/SideProject/)
 - [GitHub Issues](https://github.com/wuula/sideray/issues)
 
 <details>

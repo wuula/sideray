@@ -149,6 +149,7 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for
 
 ## Community
 
+- [Reddit (r/SideProject)](https://www.reddit.com/r/SideProject/)
 - [LINUX DO](https://linux.do/)
 - [GitHub Issues](https://github.com/wuula/sideray/issues)
 
