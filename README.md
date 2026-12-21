@@ -16,9 +16,9 @@ Think <i>JARVIS</i> — plus a friend who catches your missing attachment <i>bef
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-4B5563?style=flat-square" alt="MIT License"></a>
 </p>
 
-<p align="center"><b>41s real-machine demo (with voice)</b><br><sub>Terminal error catch · Missing email attachment · Voice cleanup with confirmation · Live animated GIF avatar swap · Friend small talk &amp; interest card · Unified thread</sub></p>
+<p align="center"><b>43s real-machine demo (with English voice)</b><br><sub>Terminal error catch · Missing email attachment · Voice cleanup with confirmation · Live animated GIF avatar swap · Friend small talk &amp; interest card · Unified thread</sub></p>
 
-https://github.com/user-attachments/assets/07eaaae5-0e56-4347-ae45-ba2133106240
+https://github.com/user-attachments/assets/34335646-c033-4efd-a981-fbe3aaf33da3
 
 <details>
 <summary><b>More scripted demos (English UI)</b></summary>
