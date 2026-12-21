@@ -204,9 +204,13 @@ actor LiveWatchSession {
             group.addTask { try? await Task.sleep(for: .seconds(max(1, timeout))); return nil }
             let first = await group.next() ?? nil
             group.cancelAll()
+            if first == nil {
+                turn?.finish()
+                turn = nil
+            }
             return first
         }
-        // Early exit leaves `turn` open: the rest of the answer is drained and dropped until turnComplete.
+        // Early exit with a decision leaves `turn` open until turnComplete so late deltas drain cleanly.
     }
 
     func close() {
@@ -250,7 +254,7 @@ actor LiveWatchSession {
         let timeout = setupTimeout
         Task {
             try? await Task.sleep(for: .seconds(timeout))
-            await self.setupTimedOut(gen: gen)
+            self.setupTimedOut(gen: gen)
         }
         try await withCheckedThrowingContinuation { setupWaiters.append($0) }
     }
@@ -279,6 +283,7 @@ actor LiveWatchSession {
         guard gen == generation else { return }
         // Connection ended (idle timeout, error, server limit). Keep the resume handle for next time.
         let why = transport?.closeInfo
+        transport?.close()
         transport = nil
         ready = false
         turn?.finish(); turn = nil
@@ -301,8 +306,12 @@ actor LiveWatchSession {
         case .turnComplete: turn?.finish(); turn = nil
         case .goAway: goingAway = true
         case .resumeHandle(let h): resumeHandle = h
-        case .usage(let p, let total): Metrics.log("live_usage", ["prompt": p, "total": total, "model": model])
-        case .error(let e): lastError = e
+        case .usage(let p, let total):
+            Metrics.log("live_usage", ["prompt": p, "total": total, "model": model])
+            UsageTracker.shared.record(kind: .watcher, usage: LLMUsage(inputTokens: p, outputTokens: max(0, total - p)))
+        case .error(let e):
+            lastError = e
+            turn?.finish(); turn = nil
         }
     }
 

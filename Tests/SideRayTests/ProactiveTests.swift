@@ -53,27 +53,24 @@ import Testing
         #expect(off.evaluate(urgency: .medium, topic: "x", situation: S(isFullscreen: true, isTyping: true), now: t0) == .allow)
     }
 
-    @Test func dismissalsRaiseThresholdPerTopic() {
+    @Test func dismissalsDoNotRaiseThresholdOnlyExplicitPaceDoes() {
         var g = gate()
         g.record(.dismissed, topic: "目标偏离", at: t0)
+        g.record(.dismissed, topic: "目标偏离", at: t0)
+        #expect(g.effectiveMinUrgency(topic: "目标偏离", now: t0) == .medium)
+        #expect(g.evaluate(urgency: .medium, topic: "目标偏离", situation: S(), now: t0) == .allow)
+        g.paceOffset = 1
         #expect(g.effectiveMinUrgency(topic: "目标偏离", now: t0) == .high)
         #expect(!g.evaluate(urgency: .medium, topic: "目标偏离", situation: S(), now: t0).allowed)
-        #expect(g.evaluate(urgency: .medium, topic: "报错", situation: S(), now: t0) == .allow)    // other topics unaffected
-        // Forgotten after a week.
-        #expect(g.effectiveMinUrgency(topic: "目标偏离", now: t0.addingTimeInterval(8 * 86400)) == .medium)
     }
 
-    @Test func acceptanceEarnsBackALevel() {
-        var g = gate()
-        g.record(.dismissed, topic: "t", at: t0)
-        g.record(.accepted, topic: "t", at: t0)
-        #expect(g.effectiveMinUrgency(topic: "t", now: t0) == .medium)
-    }
-
-    @Test func adaptiveOffIgnoresDismissals() {
+    @Test func adaptiveOffStillRespectsExplicitPaceOffset() {
         var g = gate { $0.adaptiveThreshold = false }
-        g.record(.dismissed, topic: "t", at: t0)
+        g.record(.accepted, topic: "t", at: t0)
+        g.record(.accepted, topic: "t2", at: t0)
         #expect(g.effectiveMinUrgency(topic: "t", now: t0) == .medium)
+        g.paceOffset = 1
+        #expect(g.effectiveMinUrgency(topic: "t", now: t0) == .high)
     }
 
     @Test func mutedTopicBlockedForADayEvenIfHigh() {

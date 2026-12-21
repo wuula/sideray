@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import ImageIO
 
@@ -226,7 +227,28 @@ enum ChatImages {
         }
     }
 
-    /// Delete stored pictures older than `days` (called from the inbox sweep).
+    /// Bounded in-memory cache for local chat/share images so SwiftUI streaming re-renders don't decode from disk on every token.
+    @MainActor
+    private static let imageCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 40
+        return c
+    }()
+
+    @MainActor
+    static func cachedImage(atPath path: String) -> NSImage? {
+        let key = path as NSString
+        if let hit = imageCache.object(forKey: key) {
+            if FileManager.default.fileExists(atPath: path) { return hit }
+            imageCache.removeObject(forKey: key)
+            return nil
+        }
+        guard let img = NSImage(contentsOfFile: path) else { return nil }
+        imageCache.setObject(img, forKey: key)
+        return img
+    }
+
+    /// Delete stored pictures older than `days` (called from periodic maintenance).
     static func prune(olderThan days: Double = 14, now: Date = Date()) {
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
@@ -269,13 +291,10 @@ struct ChatImageBudget {
     }
 
     /// The user's reaction to a remark that came with a picture.
+    /// Replies can expand today's budget; Esc / silence never cuts the configured budget.
     mutating func record(_ reaction: Reaction, at now: Date = Date()) {
-        switch reaction {
-        case .accepted: likedAt.append(now)
-        case .dismissed, .muted: dislikedAt.append(now)
-        case .ignored: return
-        }
+        guard reaction == .accepted else { return }
+        likedAt.append(now)
         likedAt.removeAll { now.timeIntervalSince($0) > Self.memory }
-        dislikedAt.removeAll { now.timeIntervalSince($0) > Self.memory }
     }
 }

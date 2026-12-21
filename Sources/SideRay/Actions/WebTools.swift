@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PDFKit
 
@@ -258,31 +259,133 @@ enum MCPSearchArgs {
 }
 
 enum WebPage {
+    static let maxDownloadBytes = 3_000_000
+
+    /// True if an IPv4 address (network byte order) is loopback, private, link-local, CGNAT, multicast, or reserved.
+    static func isPrivateIPv4(_ addr: in_addr) -> Bool {
+        let ip = UInt32(bigEndian: addr.s_addr)
+        let a = (ip >> 24) & 0xff
+        let b = (ip >> 16) & 0xff
+        return a == 0 || a == 10 || a == 127
+            || (a == 100 && (64...127).contains(b))     // CGNAT / Tailscale 100.64.0.0/10
+            || (a == 169 && b == 254)                    // link-local / cloud metadata
+            || (a == 172 && (16...31).contains(b))       // RFC 1918
+            || (a == 192 && b == 168)                    // RFC 1918
+            || a >= 224                                  // multicast & reserved
+    }
+
+    /// True if an IPv6 address is loopback, unspecified, link-local, unique-local, multicast, or maps a private IPv4.
+    static func isPrivateIPv6(_ addr: in6_addr) -> Bool {
+        let bytes = withUnsafeBytes(of: addr) { Array($0) }
+        guard bytes.count == 16 else { return true }
+        let allZero = bytes.allSatisfy { $0 == 0 }
+        let isLoopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
+        if allZero || isLoopback { return true }
+        // Link-local fe80::/10, unique-local fc00::/7, multicast ff00::/8
+        if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { return true }
+        if (bytes[0] & 0xfe) == 0xfc { return true }
+        if bytes[0] == 0xff { return true }
+        // IPv4-mapped ::ffff:a.b.c.d (or IPv4-compatible ::a.b.c.d) and NAT64 64:ff9b::/96
+        let isMapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xff && bytes[11] == 0xff
+        let isCompat = bytes[0..<12].allSatisfy { $0 == 0 }
+        let isNAT64 = bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b && bytes[4..<12].allSatisfy { $0 == 0 }
+        if isMapped || isCompat || isNAT64 {
+            let v4 = (UInt32(bytes[12]) << 24) | (UInt32(bytes[13]) << 16) | (UInt32(bytes[14]) << 8) | UInt32(bytes[15])
+            return isPrivateIPv4(in_addr(s_addr: v4.bigEndian))
+        }
+        return false
+    }
+
     /// http(s) only, and not this Mac or the local network (a page's text could try to point her there).
     static func isAllowed(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host?.lowercased(), !host.isEmpty else { return false }
-        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".localhost") || host == "::1" || host == "[::1]" {
+              var host = url.host?.lowercased(), !host.isEmpty else { return false }
+        while host.hasSuffix(".") { host.removeLast() }
+        if host.isEmpty || host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".localhost") {
             return false
         }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        if parts.count == 4 {   // IPv4 literal: loopback, private, link-local, unspecified
-            let (a, b) = (parts[0], parts[1])
-            if a == 127 || a == 10 || a == 0 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
-                || (a == 169 && b == 254) { return false }
+        let unbracketed = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        // Check IPv6 literal via inet_pton (handles non-compressed ::0:1, ::ffff:127.0.0.1, fe90::, etc.).
+        if unbracketed.contains(":") {
+            var v6 = in6_addr()
+            if inet_pton(AF_INET6, unbracketed, &v6) == 1 {
+                return !isPrivateIPv6(v6)
+            }
+            return false
         }
-        if host.contains(":") {   // IPv6 literal: loopback, link-local, unique-local, unspecified
-            let h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            if h == "::1" || h == "::" || h.hasPrefix("fe80:") || h.hasPrefix("fc") || h.hasPrefix("fd") { return false }
+        // Check all IPv4 literal notations accepted by Darwin (127.1, 2130706433, 0x7f000001, 0177.0.0.1).
+        var v4 = in_addr()
+        if inet_aton(unbracketed, &v4) == 1 {
+            return !isPrivateIPv4(v4)
         }
         return true
     }
+
+    /// Resolves `host` via DNS and rejects if any returned A/AAAA record points to a private/loopback/link-local address.
+    static func ensurePublicDNS(_ url: URL) throws {
+        guard isAllowed(url), var host = url.host?.lowercased(), !host.isEmpty else {
+            throw WebError(L10n.s("只能读公开的 http(s) 网页", "Only public http(s) pages can be read"))
+        }
+        while host.hasSuffix(".") { host.removeLast() }
+        let unbracketed = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var res: UnsafeMutablePointer<addrinfo>?
+        let err = getaddrinfo(unbracketed, nil, &hints, &res)
+        guard err == 0, let head = res else { return }    // let URLSession report DNS failure naturally
+        defer { freeaddrinfo(head) }
+        var cur: UnsafeMutablePointer<addrinfo>? = head
+        while let node = cur {
+            if let sa = node.pointee.ai_addr {
+                if node.pointee.ai_family == AF_INET {
+                    let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                    if isPrivateIPv4(sin.sin_addr) {
+                        throw WebError(L10n.s("目标域名解析到了本机或内网地址", "Target host resolves to a local/private address"))
+                    }
+                } else if node.pointee.ai_family == AF_INET6 {
+                    let sin6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
+                    if isPrivateIPv6(sin6.sin6_addr) {
+                        throw WebError(L10n.s("目标域名解析到了本机或内网地址", "Target host resolves to a local/private address"))
+                    }
+                }
+            }
+            cur = node.pointee.ai_next
+        }
+    }
+
+    /// Validating redirect delegate: refuses any redirect hop to a local/private URL or DNS target before connecting.
+    private final class PublicRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            guard let nextURL = request.url, WebPage.isAllowed(nextURL) else {
+                completionHandler(nil)
+                return
+            }
+            do {
+                try WebPage.ensurePublicDNS(nextURL)
+                completionHandler(request)
+            } catch {
+                completionHandler(nil)
+            }
+        }
+    }
+
+    private static let publicSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 30
+        return URLSession(configuration: cfg, delegate: PublicRedirectDelegate(), delegateQueue: nil)
+    }()
 
     /// Readable text of a page: fetched here first; Exa's reader when the site refuses or returns next to nothing.
     static func read(_ raw: String, maxChars: Int) async throws -> String {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespaces)), isAllowed(url) else {
             throw WebError(L10n.s("只能读公开的 http(s) 网页", "Only public http(s) pages can be read"))
         }
+        try await Task.detached(priority: .utility) { try ensurePublicDNS(url) }.value
         var localError = ""
         do {
             let text = try await fetchLocally(url)
@@ -300,26 +403,41 @@ enum WebPage {
     }
 
     static func fetchLocally(_ url: URL) async throws -> String {
+        try await Task.detached(priority: .utility) { try ensurePublicDNS(url) }.value
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
                      forHTTPHeaderField: "User-Agent")
         req.setValue("text/html,application/xhtml+xml,application/pdf,text/plain;q=0.9,*/*;q=0.5", forHTTPHeaderField: "Accept")
         req.setValue(L10n.s("zh-CN,zh;q=0.9,en;q=0.8", "en-US,en;q=0.9"), forHTTPHeaderField: "Accept-Language")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (bytes, resp) = try await publicSession.bytes(for: req)
         let http = resp as? HTTPURLResponse
         let status = http?.statusCode ?? -1
+        if (300..<400).contains(status) {
+            throw WebError(L10n.s("跳转到了受限地址", "redirected to a blocked address"))
+        }
         guard (200..<300).contains(status) else { throw WebError("HTTP \(status)") }
         if let final = http?.url, !isAllowed(final) { throw WebError(L10n.s("跳转到了本地地址", "redirected to a local address")) }
+        // Stream-read with a hard byte cap so giant payloads / PDFs cannot exhaust memory.
+        var data = Data()
+        data.reserveCapacity(min(Int(http?.expectedContentLength ?? 65536).clamped(to: 0...maxDownloadBytes), maxDownloadBytes))
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count >= maxDownloadBytes { break }
+        }
         let type = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         if type.contains("pdf") || data.starts(with: Array("%PDF".utf8)) {
             return PDFDocument(data: data)?.string ?? ""
         }
-        let body = String(decoding: data.prefix(3_000_000), as: UTF8.self)
+        let body = String(decoding: data, as: UTF8.self)
         if type.contains("html") || body.prefix(500).lowercased().contains("<html") || body.prefix(500).lowercased().contains("<!doctype") {
             return HTMLText.extract(body)
         }
         return body
     }
+}
+
+private extension Int {
+    func clamped(to range: ClosedRange<Int>) -> Int { Swift.min(range.upperBound, Swift.max(range.lowerBound, self)) }
 }
 
 /// Crude but dependency-free HTML → readable text: title, then the body without scripts, styles and chrome.

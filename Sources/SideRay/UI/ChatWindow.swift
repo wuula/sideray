@@ -39,9 +39,9 @@ final class ChatWindowController: NSObject, NSWindowDelegate {
     func closeWindow() { window.close() }
 
     func show() {
-        if !window.isVisible {
+        if !window.isVisible, let screen = HUDGeometry.screen() {
             // On the screen you're working on (the one under the pointer), a bit above the middle like center().
-            let v = HUDGeometry.screen().visibleFrame
+            let v = screen.visibleFrame
             let s = window.frame.size
             window.setFrameOrigin(NSPoint(x: (v.midX - s.width / 2).rounded(),
                                           y: min(v.maxY - s.height, (v.midY - s.height / 2 + v.height / 6).rounded())))
@@ -270,7 +270,7 @@ private struct MessageRow: View {
             case .text:
                 EmptyView()
             case .image:
-                if let p = message.imagePath, let img = NSImage(contentsOfFile: p) {
+                if let p = message.imagePath, let img = ChatImages.cachedImage(atPath: p) {
                     Image(nsImage: img).resizable().scaledToFit().frame(maxWidth: 260, maxHeight: 220)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }

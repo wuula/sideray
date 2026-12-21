@@ -45,10 +45,10 @@ enum Diagnostics {
         """)
 
         let outages = ProviderHealth.shared.outages()
-        let outageText = outages.isEmpty ? "  (none)" : outages.sorted { $0.key < $1.key }.map { "  \($0.key): \($0.value)" }.joined(separator: "\n")
+        let outageText = outages.isEmpty ? "  (none)" : outages.sorted { $0.key < $1.key }.map { "  \($0.key): \(sanitizeLine($0.value))" }.joined(separator: "\n")
         sections.append("=== Provider Outages ===\n\(outageText)")
 
-        let mcpText = mcpStatus.isEmpty ? "  (none)" : mcpStatus.sorted { $0.key < $1.key }.map { "  \($0.key): \($0.value)" }.joined(separator: "\n")
+        let mcpText = mcpStatus.isEmpty ? "  (none)" : mcpStatus.sorted { $0.key < $1.key }.map { "  \($0.key): \(sanitizeLine($0.value))" }.joined(separator: "\n")
         sections.append("=== MCP Status ===\n\(mcpText)")
 
         sections.append("=== Sanitized Config ===\n\(sanitizedConfigJSON(config))")
@@ -77,6 +77,7 @@ enum Diagnostics {
         }
         for (name, var s) in copy.mcpServers {
             if let u = s.url { s.url = sanitizeURL(u) }
+            if let a = s.args, !a.isEmpty { s.args = sanitizeArgs(a) }
             if let h = s.headers, !h.isEmpty {
                 s.headers = Dictionary(uniqueKeysWithValues: h.keys.map { ($0, "<redacted>") })
             }
@@ -98,27 +99,96 @@ enum Diagnostics {
         return comps.string ?? raw
     }
 
+    /// Redacts secret flags, inline KEY=VALUE credentials, and URL credentials/queries inside CLI args.
+    static func sanitizeArgs(_ args: [String]) -> [String] {
+        let secretFlag = try? NSRegularExpression(pattern: #"(?i)^--?.*(key|token|secret|pass|pwd|auth|cred|cookie)"#)
+        var out: [String] = []
+        var redactNext = false
+        for raw in args {
+            if redactNext {
+                out.append("<redacted>")
+                redactNext = false
+                continue
+            }
+            if let eq = raw.firstIndex(of: "=") {
+                let lhs = String(raw[..<eq])
+                let range = NSRange(lhs.startIndex..., in: lhs)
+                if secretFlag?.firstMatch(in: lhs, range: range) != nil ||
+                    lhs.range(of: #"(?i)(key|token|secret|pass|auth|cred)"#, options: .regularExpression) != nil {
+                    out.append("\(lhs)=<redacted>")
+                    continue
+                }
+            }
+            let range = NSRange(raw.startIndex..., in: raw)
+            if secretFlag?.firstMatch(in: raw, range: range) != nil {
+                out.append(raw)
+                redactNext = true
+                continue
+            }
+            if raw.hasPrefix("http://") || raw.hasPrefix("https://") || raw.contains("://") {
+                out.append(sanitizeURL(raw))
+                continue
+            }
+            out.append(sanitizeLine(raw))
+        }
+        return out
+    }
+
     static func sanitizeLine(_ line: String) -> String {
         var s = line
         let patterns = [
-            #"(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]+"#,
+            #"(?i)((?:Bearer|Basic)\s+)[A-Za-z0-9._\-+/=]+"#,
             #"(?i)(sk-[A-Za-z0-9_\-]{8,})"#,
             #"(?i)(AIza[A-Za-z0-9_\-]{12,})"#,
-            #"(?i)("?(?:api[_-]?key|authorization|token|secret)"?\s*[:=]\s*"?)([^",\s\}]+)"#,
+            #"(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9\-]{10,})"#,
+            #"(?i)("?(?:api[_-]?key|authorization|token|secret|password)"?\s*[:=]\s*"?)([^",\s\}]+)"#,
         ]
         for (idx, p) in patterns.enumerated() {
             guard let re = try? NSRegularExpression(pattern: p) else { continue }
             let range = NSRange(s.startIndex..., in: s)
-            let template = (idx == 0 || idx == 3) ? "$1<redacted>" : "<redacted>"
+            let template = (idx == 0 || idx == 4) ? "$1<redacted>" : "<redacted>"
             s = re.stringByReplacingMatches(in: s, range: range, withTemplate: template)
         }
         return s
     }
 
+    /// Sanitizes one metrics JSONL line: drops/masks sensitive fields (window titles, learned site keys, topics)
+    /// and runs secret redaction so exported diagnostics are safe for public GitHub issues.
+    static func sanitizeMetricsLine(_ line: String) -> String {
+        if let data = line.data(using: .utf8),
+           var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            if obj["title"] != nil { obj["title"] = "<redacted>" }
+            if let ev = obj["event"] as? String {
+                if ev == "leisure_learn", obj["key"] != nil { obj["key"] = "<redacted>" }
+                if (ev == "frame_skipped" || ev == "watcher_skip"), let r = obj["reason"] as? String, r.contains("sensitive") {
+                    obj["reason"] = "privacy: <redacted>"
+                }
+                if ev == "watcher" || ev == "reaction" || ev == "share_delivered" || ev == "share_reaction" {
+                    if obj["topic"] != nil { obj["topic"] = "<redacted>" }
+                }
+            }
+            if let out = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) {
+                return sanitizeLine(String(decoding: out, as: UTF8.self))
+            }
+        }
+        return sanitizeLine(line)
+    }
+
     private static func readMetricsTail(url: URL, maxLines: Int) -> [String] {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-        return lines.suffix(maxLines).map { sanitizeLine(String($0)) }
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? fh.close() }
+        let tailBytes: UInt64 = 64 * 1024
+        let size = (try? fh.seekToEnd()) ?? 0
+        if size > tailBytes {
+            try? fh.seek(toOffset: size - tailBytes)
+        } else {
+            try? fh.seek(toOffset: 0)
+        }
+        guard let data = try? fh.readToEnd(), !data.isEmpty else { return [] }
+        let text = String(decoding: data, as: UTF8.self)
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+        if size > tailBytes && !lines.isEmpty { lines.removeFirst() }   // drop partial leading line
+        return lines.suffix(maxLines).map { sanitizeMetricsLine(String($0)) }
     }
 
     @MainActor

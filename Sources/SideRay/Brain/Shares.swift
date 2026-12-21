@@ -243,20 +243,23 @@ enum LinkPreviewer {
     static func preview(_ c: ShareCandidate) async -> LinkPreview? {
         guard let url = URL(string: c.url), url.scheme == "https" || url.scheme == "http" else { return nil }
         if c.source.hasPrefix("wikipedia-"), let lang = c.source.split(separator: "-").last,
-           let title = url.pathComponents.last {
-            let api = URL(string: "https://\(lang).wikipedia.org/api/rest_v1/page/summary/\(title)")!
+           let rawTitle = url.pathComponents.last,
+           let encoded = rawTitle.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))),
+           let api = URL(string: "https://\(lang).wikipedia.org/api/rest_v1/page/summary/\(encoded)") {
             return (try? await ShareSources.get(api)).flatMap(parseWikipediaSummary)
         }
         let embed = embedURL(url)
-        if let id = youtubeID(url) {
-            let api = URL(string: "https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v=\(id)")!
+        if let id = youtubeID(url),
+           let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let api = URL(string: "https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v=\(encoded)") {
             guard let obj = (try? await ShareSources.get(api)).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
                   let title = obj["title"] as? String else { return nil }
             return LinkPreview(title: title, summary: obj["author_name"] as? String ?? "", url: c.url,
                                imageURL: obj["thumbnail_url"] as? String, embedURL: embed?.absoluteString)
         }
-        if let bv = bilibiliBVID(url) {
-            let api = URL(string: "https://api.bilibili.com/x/web-interface/view?bvid=\(bv)")!
+        if let bv = bilibiliBVID(url),
+           let encoded = bv.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let api = URL(string: "https://api.bilibili.com/x/web-interface/view?bvid=\(encoded)") {
             guard let obj = (try? await ShareSources.get(api)).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
                   obj["code"] as? Int == 0, let d = obj["data"] as? [String: Any], let title = d["title"] as? String else { return nil }
             return LinkPreview(title: title, summary: String((d["desc"] as? String ?? "").prefix(300)), url: c.url,
@@ -452,11 +455,13 @@ enum ShareCurator {
 
 // MARK: - Delivery rules
 
-/// When a prepared card may be shared. Adapts dynamically like `CompanionGate`:
-/// clicking in (`.opened`) or liking (`.liked`) warms the pace up (shorter gap down to 15 min, bigger daily budget);
-/// ignoring or disliking backs off (up to 8×).
+/// When a prepared card may be shared. Never auto-backs off on unopened/disliked cards:
+/// frequency only slows down when the user explicitly asks to speak less (`paceOffset > 0`).
+/// Clicking in (`.opened`) or liking (`.liked`) still warms the pace up.
 struct ShareGate {
     var config: CompanionConfig
+    /// Explicit user pace preference (-2 = much more active … +2 = much quieter).
+    var paceOffset = 0
     private(set) var deliveredAt: [Date] = []
     private(set) var engagedAt: [Date] = []
     private(set) var streak = 0
@@ -479,17 +484,27 @@ struct ShareGate {
     func currentGap(now: Date) -> TimeInterval {
         let base = config.shareGapHours * 3600
         guard base > 0 else { return 0 }
-        if streak > 0 {
-            return base * pow(2, Double(min(streak, 3)))
-        }
         let warm = base / Double(1 + warmth(now: now))
-        return min(base, max(Self.gapFloorSeconds, warm))
+        var gap = min(base, max(Self.gapFloorSeconds, warm))
+        if paceOffset < 0 {
+            let floor = min(base, Self.gapFloorSeconds)
+            gap = max(floor, gap * pow(0.6, Double(-paceOffset)))
+        } else if paceOffset > 0 {
+            gap = gap * pow(1.6, Double(paceOffset))
+        }
+        return gap
     }
 
     func dailyBudget(now: Date = Date(), calendar: Calendar = .current) -> Int {
         let base = max(1, config.sharesPerDay)
         let engagedToday = engagedAt.filter { calendar.isDate($0, inSameDayAs: now) }.count
-        return min(base * Self.budgetCeiling, base + engagedToday * Self.budgetPerEngagement)
+        if paceOffset > 0 {
+            let reduced = max(1, base / (1 + paceOffset))
+            return min(base, reduced + engagedToday * Self.budgetPerEngagement)
+        }
+        let bonus = max(0, -paceOffset) * max(1, base / 2)
+        let ceiling = Self.budgetCeiling + max(0, -paceOffset)
+        return min(base * ceiling, base + bonus + engagedToday * Self.budgetPerEngagement)
     }
 
     func evaluate(now: Date = Date(), calendar: Calendar = .current) -> InterruptGate.Verdict {
@@ -512,11 +527,9 @@ struct ShareGate {
             streak = 0
             engagedAt.append(now)
             engagedAt.removeAll { now.timeIntervalSince($0) > 2 * 86400 }
-        case .ignored:
-            streak += 1
-        case .disliked:
-            streak += 2
-            engagedAt.removeAll()
+        case .ignored, .disliked:
+            // Never stretch the share cooldown implicitly; disliked items are still filtered from future topics.
+            break
         }
     }
 
@@ -584,6 +597,11 @@ final class ShareCenter: ObservableObject {
         enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         if let data = try? enc.encode(File(lastCurateAt: lastCurateAt, items: items)) { try? data.write(to: url, options: .atomic) }
         onChange()
+    }
+
+    var paceOffset: Int {
+        get { gate.paceOffset }
+        set { gate.paceOffset = newValue }
     }
 
     /// Dynamic curation interval: tracks the adaptive share gap so active engagement never starves the queue.

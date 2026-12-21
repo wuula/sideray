@@ -34,6 +34,8 @@ final class ScreenSensor: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
 
     // Main-actor owned stream control.
     @MainActor private var stream: SCStream?
+    @MainActor private var starting = false
+    @MainActor private var startGeneration = 0
     @MainActor private var currentDisplayID: CGDirectDisplayID?
     @MainActor private(set) var settings: Settings?
 
@@ -63,24 +65,36 @@ final class ScreenSensor: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     // MARK: Control (main actor)
 
     @MainActor var isRunning: Bool { stream != nil }
+    @MainActor var isStarting: Bool { starting }
 
     @MainActor
     func start(settings: Settings, preferredFrame: CGRect?) async throws {
-        guard stream == nil else { return }
+        guard stream == nil, !starting else { return }
         guard CGPreflightScreenCaptureAccess() else { throw SensorError.noPermission }
+        starting = true
+        startGeneration += 1
+        let gen = startGeneration
+        defer { if gen == startGeneration { starting = false } }
+
         self.settings = settings
         shared.withLock { $0.settings = settings }
         queue.async { [self] in
             diff = FrameDiff(threshold: settings.threshold, settle: settings.settle)
             latestBuffer = nil
+            latestHash = nil
         }
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard gen == startGeneration else { return }
         guard let display = pickDisplay(content.displays, for: preferredFrame) else { throw SensorError.noDisplay }
         let filter = makeFilter(display: display, content: content, excluded: settings.excludedBundleIDs)
         let s = SCStream(filter: filter, configuration: makeConfig(display: display, settings: settings), delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         try await s.startCapture()
+        guard gen == startGeneration else {
+            try? await s.stopCapture()
+            return
+        }
         stream = s
         currentDisplayID = display.displayID
         let frame = display.frame
@@ -90,11 +104,16 @@ final class ScreenSensor: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
 
     @MainActor
     func stop() async {
-        guard let s = stream else { return }
+        startGeneration += 1
+        starting = false
+        guard let s = stream else {
+            queue.async { [self] in latestBuffer = nil; latestHash = nil; diff.reset() }
+            return
+        }
         stream = nil
         currentDisplayID = nil
         try? await s.stopCapture()
-        queue.async { [self] in latestBuffer = nil; diff.reset() }
+        queue.async { [self] in latestBuffer = nil; latestHash = nil; diff.reset() }
         Log.app.info("screen capture stopped")
     }
 
@@ -141,8 +160,15 @@ final class ScreenSensor: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             s.privacy = decision
             return was
         }
-        // Coming back from a private moment: treat the next settled frame as fresh.
-        if wasBlocked && !decision.isBlocked { queue.async { [self] in diff.reset() } }
+        // Entering or leaving a private moment: drop any buffered pixels so a private frame can never
+        // leak via captureNow() right after switching back to a non-private app.
+        if decision.isBlocked || wasBlocked {
+            queue.async { [self] in
+                latestBuffer = nil
+                latestHash = nil
+                diff.reset()
+            }
+        }
     }
 
     /// Compress the most recent frame now (for chat requests). Respects privacy.
@@ -165,6 +191,14 @@ final class ScreenSensor: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         guard let status = Self.frameStatus(sb) else { return }
         switch status {
         case .complete:
+            let privacy = shared.withLock { $0.privacy }
+            if let reason = privacy.reason {
+                latestBuffer = nil
+                latestHash = nil
+                diff.reset()
+                onSkip(reason)
+                return
+            }
             guard let pb = CMSampleBufferGetImageBuffer(sb), let hash = DHash.compute(pixelBuffer: pb) else { return }
             latestBuffer = pb
             latestHash = hash

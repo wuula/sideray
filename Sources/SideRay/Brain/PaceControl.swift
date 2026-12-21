@@ -3,8 +3,10 @@ import Foundation
 /// Persisted adaptive pace preference adjusted by natural-language commands (e.g. "多说点" / "写代码时别闲聊").
 /// Stored in `~/.sideray/pace.json` so it survives restarts without overwriting hand-edited `config.json`.
 struct PacePreference: Codable, Equatable, Sendable {
-    /// -2 (much more active) … 0 (default adaptive) … +2 (much quieter).
-    var offset: Int = 0
+    /// Default starting pace: proactively active (-1); users can tell her "少说点" / "be quieter" anytime to dial it down.
+    static let defaultOffset = -1
+    /// -2 (much more active) … -1 (active default) … 0 (balanced) … +2 (much quieter).
+    var offset: Int = PacePreference.defaultOffset
     /// Explicit override for small talk during focused work: nil = adaptive, true = allow, false = block.
     var chatDuringWork: Bool? = nil
     var updatedAt: Date? = nil
@@ -12,18 +14,23 @@ struct PacePreference: Codable, Equatable, Sendable {
     static let minOffset = -2
     static let maxOffset = 2
 
-    /// Short prompt nudge for the watcher model when the user explicitly asked for a different pace.
+    /// Short prompt nudge for the watcher model reflecting the current pace.
     var promptHint: String? {
         var parts: [String] = []
-        if offset <= -1 {
+        if offset <= -2 {
             parts.append(L10n.s(
-                "用户近期希望你更主动一些：有有价值的观察、想法或自然搭话时不必过度克制，只要不重复、不念屏幕字面内容就可以开口。",
-                "The user recently asked you to be more proactive: don't over-hesitate when you have a useful observation, idea, or natural remark — just avoid repeating yourself or reading the screen aloud."
+                "当前处于高活跃主动模式：有价值的观察、思路、更好做法或自然搭话都积极开口，但绝不重复说过的话，也绝不复述屏幕字面内容。",
+                "Currently in very active proactive mode: speak up freely when you have a useful observation, idea, better approach, or natural remark — still never repeat yourself or read the screen aloud."
+            ))
+        } else if offset == -1 {
+            parts.append(L10n.s(
+                "当前默认处于主动陪伴模式：有新信息、更好做法、潜在坑或有具体由头的自然搭话时主动开口，不必过度克制；但依然不重复、不念屏幕字面内容、不说空话。",
+                "Currently in active companion mode (default): speak up proactively when you have genuinely new info, a better approach, a catch, or a concrete small-talk hook — still never repeat yourself, narrate the screen, or make filler remarks."
             ))
         } else if offset >= 1 {
             parts.append(L10n.s(
-                "用户近期希望你更安静一些：非必要保持沉默，只挑真正重要或很值得说的内容再开口。",
-                "The user recently asked you to be quieter: stay silent unless something is genuinely important or especially worthwhile."
+                "用户明确希望你更安静一些：非必要保持沉默，只挑真正重要或很值得说的内容再开口。",
+                "The user explicitly asked you to be quieter: stay silent unless something is genuinely important or especially worthwhile."
             ))
         }
         if chatDuringWork == false {
@@ -43,8 +50,8 @@ struct PacePreference: Codable, Equatable, Sendable {
     var levelLabel: String {
         switch offset {
         case ...(-2): L10n.s("很活跃", "very active")
-        case -1: L10n.s("偏活跃", "more active")
-        case 0: L10n.s("自动平衡", "balanced")
+        case -1: L10n.s("偏活跃（默认）", "active (default)")
+        case 0: L10n.s("适中", "balanced")
         case 1: L10n.s("偏安静", "quieter")
         default: L10n.s("很安静", "very quiet")
         }
@@ -116,9 +123,11 @@ enum PaceCommand: Equatable, Sendable {
 
         // 4) Quieter / less frequent (distinct from one-shot mute "闭嘴" handled by Review.isMuteCommand)
         let quietPhrases = [
-            "少说点", "少说话", "少聊点", "少提醒", "安静一点", "安静点", "话少一点", "别太吵",
-            "频率低点", "频率低一点", "少搭话", "少开口",
+            "少说点", "少说一点", "少说两句", "少说话", "少聊点", "少提醒", "安静一点", "安静点", "安静些",
+            "话少一点", "话少点", "别太吵", "太吵了", "别老说话", "别总说话", "别一直说话", "别那么频繁",
+            "频率低点", "频率低一点", "少搭话", "少开口", "少打扰", "别总打扰", "少主动",
             "talk less", "speak less", "be quieter", "less proactive", "less often", "tone it down",
+            "too chatty", "speak up less", "pipe down",
         ]
         if quietPhrases.contains(where: { clean.contains($0) }) { return .quieter }
 
@@ -135,13 +144,13 @@ enum PaceCommand: Equatable, Sendable {
                           "Got it, I'll speak up more often (now: \(pref.levelLabel)).")
         case .quieter:
             pref.offset = min(PacePreference.maxOffset, pref.offset + 1)
-            return L10n.s("好，我会安静一点（当前：\(pref.levelLabel)）。",
+            return L10n.s("好，我会少说一点（当前：\(pref.levelLabel)）。",
                           "Got it, I'll be quieter (now: \(pref.levelLabel)).")
         case .reset:
-            pref.offset = 0
+            pref.offset = PacePreference.defaultOffset
             pref.chatDuringWork = nil
-            return L10n.s("好，发言节奏已恢复自动平衡。",
-                          "Got it, speaking pace is back to automatic balance.")
+            return L10n.s("好，发言节奏已恢复默认（\(pref.levelLabel)）。",
+                          "Got it, speaking pace is back to default (\(pref.levelLabel)).")
         case .noChatDuringWork:
             pref.chatDuringWork = false
             return L10n.s("好，你工作写代码时我不闲聊。",

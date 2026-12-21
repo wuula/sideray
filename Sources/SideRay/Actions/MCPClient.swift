@@ -29,11 +29,14 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
     private let process = Process()
     private let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
     private let lock = NSLock()
+    private let writeLock = NSLock()
     private var buffer = Data()
     private var errTail = Data()          // last bit of the server's stderr, shown if it dies
     private var pending: [Int: CheckedContinuation<Data, Error>] = [:]
+    private var cancelledIDs: Set<Int> = []
     private var closed = false
     private let timeout: TimeInterval
+    private static let maxBufferBytes = 16 * 1024 * 1024
 
     init(command: String, args: [String], env: [String: String], timeout: TimeInterval = 30) throws {
         self.timeout = timeout
@@ -46,8 +49,16 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = stderr
-        stdout.fileHandleForReading.readabilityHandler = { [weak self] h in self?.receive(h.availableData) }
-        stderr.fileHandleForReading.readabilityHandler = { [weak self] h in self?.keepErr(h.availableData) }
+        stdout.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            self?.receive(d)
+        }
+        stderr.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            self?.keepErr(d)
+        }
         process.terminationHandler = { [weak self] p in
             guard let self else { return }
             let tail = self.lock.withLock { String(decoding: self.errTail, as: UTF8.self) }
@@ -55,7 +66,11 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
             self.failAll(tail.isEmpty ? MCPError.exited(L10n.s("退出码 \(p.terminationStatus)", "exit code \(p.terminationStatus)"))
                                       : MCPError.exited(String(tail.suffix(300))))
         }
-        do { try process.run() } catch { throw MCPError.launch("\(command): \(error.localizedDescription)") }
+        do { try process.run() } catch {
+            stdout.fileHandleForReading.readabilityHandler = nil
+            stderr.fileHandleForReading.readabilityHandler = nil
+            throw MCPError.launch("\(command): \(error.localizedDescription)")
+        }
     }
 
     func request(_ message: Data, id: Int) async throws -> Data {
@@ -63,10 +78,24 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
             group.addTask {
                 try await withCheckedThrowingContinuation { (c: CheckedContinuation<Data, Error>) in
                     self.lock.lock()
-                    if self.closed { self.lock.unlock(); c.resume(throwing: MCPError.closed); return }
+                    if self.closed {
+                        self.lock.unlock()
+                        c.resume(throwing: MCPError.closed)
+                        return
+                    }
+                    if self.cancelledIDs.remove(id) != nil || Task.isCancelled {
+                        self.lock.unlock()
+                        c.resume(throwing: CancellationError())
+                        return
+                    }
                     self.pending[id] = c
                     self.lock.unlock()
-                    self.write(message)
+                    do {
+                        try self.write(message)
+                    } catch {
+                        let pendingCont = self.lock.withLock { self.pending.removeValue(forKey: id) }
+                        pendingCont?.resume(throwing: error)
+                    }
                 }
             }
             group.addTask { [timeout] in
@@ -78,20 +107,34 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
                 let first = try await group.next()!
                 return first
             } catch {
-                let c = self.lock.withLock { self.pending.removeValue(forKey: id) }
+                let c: CheckedContinuation<Data, Error>? = self.lock.withLock {
+                    if let existing = self.pending.removeValue(forKey: id) {
+                        return existing
+                    }
+                    // Cancellation/timeout won before Task 1 inserted into `pending`: mark cancelled so Task 1 exits cleanly.
+                    self.cancelledIDs.insert(id)
+                    return nil
+                }
                 c?.resume(throwing: error)
                 throw error
             }
         }
     }
 
-    func notify(_ message: Data) async throws { write(message) }
+    func notify(_ message: Data) async throws { try write(message) }
 
     func close() {
         failAll(MCPError.closed)
         stdout.fileHandleForReading.readabilityHandler = nil
         stderr.fileHandleForReading.readabilityHandler = nil
-        if process.isRunning { process.terminate() }
+        writeLock.withLock { try? stdin.fileHandleForWriting.close() }
+        if process.isRunning {
+            let pid = process.processIdentifier
+            ProcessRunner.killTree(pid: pid, signal: SIGTERM)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [process] in
+                if process.isRunning { ProcessRunner.killTree(pid: pid, signal: SIGKILL) }
+            }
+        }
     }
 
     private func keepErr(_ d: Data) {
@@ -102,16 +145,25 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
         }
     }
 
-    private func write(_ message: Data) {
+    private func write(_ message: Data) throws {
         var line = message
         line.append(0x0A)
-        try? stdin.fileHandleForWriting.write(contentsOf: line)
+        try writeLock.withLock {
+            try stdin.fileHandleForWriting.write(contentsOf: line)
+        }
     }
 
     private func receive(_ data: Data) {
         guard !data.isEmpty else { return }
         lock.lock()
         buffer.append(data)
+        if buffer.count > Self.maxBufferBytes {
+            buffer.removeAll(keepingCapacity: false)
+            lock.unlock()
+            failAll(MCPError.protocolError(L10n.s("MCP 输出超过体积上限", "MCP stdout exceeded buffer limit")))
+            close()
+            return
+        }
         var lines: [Data] = []
         while let nl = buffer.firstIndex(of: 0x0A) {
             lines.append(buffer[buffer.startIndex..<nl])
@@ -128,7 +180,7 @@ final class StdioTransport: MCPTransport, @unchecked Sendable {
             let reply: [String: Any] = obj["method"] as? String == "ping"
                 ? ["jsonrpc": "2.0", "id": id, "result": [:] as [String: Any]]
                 : ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "not supported"]]
-            if let d = try? JSONSerialization.data(withJSONObject: reply) { write(d) }
+            if let d = try? JSONSerialization.data(withJSONObject: reply) { try? write(d) }
             return
         }
         guard let id = (obj["id"] as? Int) ?? (obj["id"] as? String).flatMap(Int.init) else { return } // notification
@@ -263,9 +315,12 @@ actor MCPClient {
         try await transport.notify(try JSON.data(["jsonrpc": "2.0", "method": "notifications/initialized"]))
         var all: [MCPToolInfo] = []
         var cursor: String?
+        var pages = 0
         repeat {
+            pages += 1
             let result = try await call("tools/list", cursor.map { ["cursor": $0] } ?? [:])
-            for t in result["tools"] as? [[String: Any]] ?? [] {
+            let batch = result["tools"] as? [[String: Any]] ?? []
+            for t in batch {
                 guard let n = t["name"] as? String else { continue }
                 let ann = t["annotations"] as? [String: Any] ?? [:]
                 let schema = (try? JSON.data(t["inputSchema"] as? [String: Any] ?? ["type": "object"]))
@@ -274,8 +329,9 @@ actor MCPClient {
                                        readOnly: ann["readOnlyHint"] as? Bool ?? false,
                                        destructive: ann["destructiveHint"] as? Bool ?? false))
             }
-            cursor = result["nextCursor"] as? String
-        } while cursor != nil && all.count < 500
+            let next = result["nextCursor"] as? String
+            cursor = (next?.isEmpty == false && !batch.isEmpty) ? next : nil
+        } while cursor != nil && all.count < 500 && pages < 50
         tools = all
     }
 
@@ -331,6 +387,8 @@ actor MCPClient {
     }
 
     func close() { transport.close() }
+    /// Synchronous transport close for `applicationWillTerminate` so stdio children are terminated before exit.
+    nonisolated func closeSync() { transport.close() }
 
     private func call(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         let id = nextID
@@ -356,6 +414,8 @@ actor MCPClient {
 final class MCPHub {
     private var clients: [String: MCPClient] = [:]
     private var connecting: [String: Task<MCPClient, Error>] = [:]
+    private var connectGen: [String: Int] = [:]
+    private var isShutDown = false
     private var configs: [String: MCPServerConfig] = [:]
     /// Tool list per server: from the cache until connected, then live.
     private var infos: [String: [MCPToolInfo]] = [:]
@@ -445,8 +505,9 @@ final class MCPHub {
     }
 
     func shutdown() {
-        for name in Array(clients.keys) { drop(name) }
-        for t in connecting.values { t.cancel() }
+        isShutDown = true
+        configs.removeAll()
+        for name in Set(clients.keys).union(connecting.keys).union(idle.keys) { drop(name) }
     }
 
     private var contextCache: (text: String?, at: Date) = (nil, .distantPast)
@@ -470,19 +531,26 @@ final class MCPHub {
 
     /// The live client, connecting (once, shared by concurrent callers) if needed.
     private func client(_ name: String) async throws -> MCPClient {
+        guard !isShutDown else { throw MCPError.closed }
         if let c = clients[name] { return c }
         if let t = connecting[name] { return try await t.value }
         guard let cfg = configs[name] else { throw MCPError.closed }
+        let gen = (connectGen[name] ?? 0) + 1
+        connectGen[name] = gen
         let task = Task { () throws -> MCPClient in
             let c = try MCPClient.make(name: name, config: cfg)
-            do { try await c.connect() } catch { await c.close(); throw error }
+            do { try await c.connect() } catch { c.closeSync(); throw error }
             return c
         }
         connecting[name] = task
         do {
             let c = try await task.value
-            connecting[name] = nil
-            guard configs[name] == cfg else { await c.close(); throw MCPError.closed }   // config changed meanwhile
+            if connectGen[name] == gen { connecting[name] = nil }
+            guard !isShutDown, connectGen[name] == gen, configs[name] == cfg else {
+                c.closeSync()
+                throw MCPError.closed
+            }
+            clients.removeValue(forKey: name)?.closeSync()
             clients[name] = c
             let list = await c.tools
             if infos[name] != list { infos[name] = list }
@@ -493,8 +561,8 @@ final class MCPHub {
             rebuildTools()
             return c
         } catch {
-            connecting[name] = nil
-            if configs[name] == cfg {
+            if connectGen[name] == gen { connecting[name] = nil }
+            if !isShutDown, connectGen[name] == gen, configs[name] == cfg {
                 status[name] = L10n.s("失败：\(error)", "Failed: \(error)")
                 onChange?()
             }
@@ -516,9 +584,10 @@ final class MCPHub {
     }
 
     private func drop(_ name: String) {
+        connectGen[name] = (connectGen[name] ?? 0) + 1
         idle.removeValue(forKey: name)?.cancel()
         connecting.removeValue(forKey: name)?.cancel()
-        if let c = clients.removeValue(forKey: name) { Task { await c.close() } }
+        if let c = clients.removeValue(forKey: name) { c.closeSync() }
     }
 
     private func standby(_ n: Int) -> String {

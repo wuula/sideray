@@ -4,7 +4,7 @@ Thanks for helping! Issues and pull requests are welcome.
 
 ## Setup
 
-You need macOS 26 on Apple silicon and **Command Line Tools only** (Swift 6.2+). No Xcode, and therefore no XCTest — tests use Swift Testing.
+You need macOS 15+ on Apple silicon and **Command Line Tools only** (Swift 6.2+). No Xcode, and therefore no XCTest — tests use Swift Testing.
 
 ```bash
 scripts/create-dev-cert.sh   # once: self-signed "SideRay Dev" cert so TCC permissions survive rebuilds

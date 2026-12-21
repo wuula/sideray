@@ -128,18 +128,13 @@ struct CompanionGate {
         min(Self.maxWarmth, repliedAt.filter { (0..<Self.warmWindow).contains(now.timeIntervalSince($0)) }.count)
     }
 
-    /// Current minimum gap since the last small-talk remark: after a dismissal, base × 2^streak (capped); otherwise
-    /// base / (1 + recent replies), scaled by explicit `paceOffset`, not below the floor (or the base itself, if lower).
+    /// Current minimum gap since the last small-talk remark: base / (1 + recent replies), scaled by explicit
+    /// `paceOffset` (only explicit user pace commands slow it down), not below the floor.
     /// Late at night (by the user's own rhythm) twice that: she still talks if they're up, just less.
     func currentGap(now: Date = Date(), night: Bool = false) -> TimeInterval {
         let base = config.minGapMinutes * 60
-        var gap: TimeInterval
-        if streak > 0 {
-            gap = base * pow(2, Double(min(streak, Self.maxBackoffDoublings)))
-        } else {
-            let warm = base / Double(1 + warmth(now: now))
-            gap = min(base, max(Self.gapFloorMinutes * 60, warm))
-        }
+        let warm = base / Double(1 + warmth(now: now))
+        var gap = min(base, max(Self.gapFloorMinutes * 60, warm))
         if paceOffset < 0 {
             let floor = min(base, 3 * 60)
             gap = max(floor, gap * pow(0.6, Double(-paceOffset)))
@@ -212,28 +207,20 @@ struct CompanionGate {
     }
 
     /// `duringWork`: the remark was made while the user was working (`isDuringWork`).
+    /// Never implicitly backs off on Esc/ignored — frequency only slows down on explicit pace commands (or "闭嘴" for today).
     mutating func record(_ reaction: Reaction, duringWork: Bool = false, at now: Date = Date(), calendar: Calendar = .current) {
-        if duringWork {
-            switch reaction {
-            case .accepted: focusRepliedAt.append(now)
-            case .dismissed, .muted: focusDismissedAt.append(now)
-            case .ignored: break
-            }
+        if duringWork && reaction == .accepted {
+            focusRepliedAt.append(now)
             focusRepliedAt.removeAll { now.timeIntervalSince($0) > Self.focusMemory }
-            focusDismissedAt.removeAll { now.timeIntervalSince($0) > Self.focusMemory }
         }
         switch reaction {
         case .accepted:
             streak = 0
             repliedAt.append(now)
             repliedAt.removeAll { now.timeIntervalSince($0) > 86400 * 2 }
-        case .ignored: break
-        case .dismissed:
-            streak += 2
-            repliedAt.removeAll()
+        case .ignored, .dismissed:
+            break
         case .muted:
-            streak += 2
-            repliedAt.removeAll()
             mutedDay = DailyGoal.dayKey(now, calendar: calendar)
         }
     }
@@ -248,9 +235,8 @@ struct CompanionGate {
             let work = (r.reason ?? "").contains(Self.workMarker)
             if recent {
                 record(reaction, duringWork: work, at: r.ts, calendar: calendar)
-            } else if work {
-                if reaction == .accepted { focusRepliedAt.append(r.ts) }
-                if reaction == .dismissed || reaction == .muted { focusDismissedAt.append(r.ts) }
+            } else if work && reaction == .accepted {
+                focusRepliedAt.append(r.ts)
             }
         }
     }

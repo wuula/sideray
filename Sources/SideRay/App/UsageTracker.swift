@@ -4,6 +4,9 @@ import Synchronization
 /// Task-local tag so HTTPStreaming knows which role triggered an LLM call without changing provider types.
 enum UsageContext {
     @TaskLocal static var kind: UsageTracker.Kind = .other
+    /// Fallback input token estimate used when a stream is cancelled early (e.g. Watcher early-exit)
+    /// before the provider emits its trailing SSE usage chunk.
+    @TaskLocal static var estimatedInputTokens: Int = 0
 }
 
 /// Lightweight local daily call & token counter (`~/.sideray/usage.json`).
@@ -43,7 +46,7 @@ final class UsageTracker: Sendable {
     func record(kind: Kind, usage: LLMUsage, now: Date = Date()) {
         if Metrics.disabled && url == Self.shared.url { return }
         let day = DailyGoal.dayKey(now)
-        let snapshot: [String: DayUsage]? = state.withLock { s in
+        let shouldPersist: Bool = state.withLock { s in
             loadIfNeeded(&s)
             var d = s.days[day] ?? DayUsage()
             d.calls += 1
@@ -59,9 +62,9 @@ final class UsageTracker: Sendable {
             s.days[day] = d
             pruneOld(&s.days, now: now)
             s.dirty = true
-            return url != nil ? s.days : nil
+            return url != nil
         }
-        if let snapshot { schedulePersist(snapshot) }
+        if shouldPersist { schedulePersist() }
     }
 
     func today(now: Date = Date()) -> DayUsage {
@@ -92,12 +95,13 @@ final class UsageTracker: Sendable {
 
     func resetToday(now: Date = Date()) {
         let day = DailyGoal.dayKey(now)
-        let snapshot: [String: DayUsage]? = state.withLock { s in
+        let shouldPersist: Bool = state.withLock { s in
             loadIfNeeded(&s)
             s.days[day] = nil
-            return url != nil ? s.days : nil
+            s.dirty = true
+            return url != nil
         }
-        if let snapshot { schedulePersist(snapshot) }
+        if shouldPersist { schedulePersist() }
     }
 
     /// Proactive budget circuit breaker: returns a human-readable reason when today's cap is reached, else nil.
@@ -137,9 +141,16 @@ final class UsageTracker: Sendable {
         days = days.filter { $0.key >= cutoffKey }
     }
 
-    private func schedulePersist(_ snapshot: [String: DayUsage]) {
+    private func schedulePersist() {
         guard let url else { return }
-        saveQueue.async {
+        // Read the latest state on the serial saveQueue so concurrent records can never overwrite newer data.
+        saveQueue.async { [self] in
+            let snapshot: [String: DayUsage]? = state.withLock { s in
+                guard s.dirty else { return nil }
+                s.dirty = false
+                return s.days
+            }
+            guard let snapshot else { return }
             let enc = JSONEncoder()
             enc.outputFormatting = [.prettyPrinted, .sortedKeys]
             guard let data = try? enc.encode(snapshot) else { return }

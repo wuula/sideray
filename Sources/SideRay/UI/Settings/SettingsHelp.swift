@@ -289,7 +289,7 @@ struct SettingsHelp: Equatable {
             text: L10n.s("""
             开启后，SideRay 偶尔会根据它记得的你的兴趣（长期记忆），找一篇文章或一个视频留给你，像朋友随手发来一个链接。
 
-            不打扰：不会弹出来，只在菜单栏图标上加一个小圆点；点菜单里的“SideRay 给你留的…”查看。每张卡片都写着为什么发给你；视频可以直接在卡片里播放，“🔊 听”会读给你听，“聊聊”会把它带进对话。
+            呈现方式：有合适的内容时，会像随口闲聊一样弹出气泡、说一句摘要并附上一张可点击详情卡片，同时存入聊天记录和收件箱（在聊天窗口右上角菜单打开“SideRay 给你留的…”也能回看）。开会或深夜时只显示字幕不出声，你正在忙时则静默存入聊天记录。每张卡片都写着为什么发给你；视频可以直接在卡片里播放，“🔊 听”会读给你听，“聊聊”会把它带进对话。
 
             分寸：每天最多 2 条，两条至少隔 4 小时；安静时段（默认 23:00–09:00）不发。2 天没打开、或者点了 👎，就隔得更久；点了 👎 的话题以后会避开。卡片 3 天没送出就作废，收件箱只保留 14 天，不会越攒越多。
 
@@ -303,7 +303,7 @@ struct SettingsHelp: Equatable {
             """, """
             When enabled, SideRay occasionally finds an article or video related to your remembered interests and leaves it in a quiet inbox — like a friend dropping a link.
 
-            Unintrusive: no popups, just a small dot on the menu bar icon. Open "Shared by SideRay…" to see cards. Every card explains why it's for you; videos play inline, "🔊 Listen" reads it aloud, and "Discuss" brings it into chat.
+            How it appears: when something fits, SideRay pops up a one-line summary with a clickable detail card (spoken aloud unless you're in a meeting or late at night, and saved silently to the thread if you're busy). You can also revisit cards via the chat window's "Shared by SideRay…" menu. Every card explains why it's for you; videos play inline, "🔊 Listen" reads it aloud, and "Discuss" brings it into chat.
 
             Restraint: at most 2 per day, at least 4 hours apart, never during quiet hours (default 23:00–09:00). Leaving cards unopened for 2 days or clicking 👎 slows delivery; disliked topics are avoided. Undelivered cards expire in 3 days and the inbox only keeps 14 days.
 
@@ -321,7 +321,7 @@ struct SettingsHelp: Equatable {
         SettingsHelp(
             title: L10n.s("闲聊时发图片是什么", "What is Pictures in Small Talk?"),
             text: L10n.s("""
-            开启后，朋友模式的闲聊偶尔会带一张图：聊到你的兴趣时给你看一张好照片；如果在“模型”页配置了 AI 画图，它也可能画一张小图逗你。图出现在字幕下方，点一下用“预览”打开大图，按 Esc 和字幕一起收起；同时会存进菜单栏的“SideRay 给你留的”，错过了也能找到。
+            开启后，朋友模式的闲聊偶尔会带一张图：聊到你的兴趣时给你看一张好照片；如果在“模型”页配置了 AI 画图，它也可能画一张小图逗你。图出现在字幕下方，点一下用“预览”打开大图，按 Esc 和字幕一起收起；同时会存进聊天记录与收件箱，错过了也能找到。
 
             分寸：大多数闲聊不带图，每天最多 3 张。它不会画你本人、真实存在的人，也不会发自己的“自拍”。
 

@@ -89,7 +89,8 @@ private struct ShareCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 if playing.v, let s = item.embedURL, let url = URL(string: s) {
                     VideoEmbed(url: url).frame(height: 230).clipShape(RoundedRectangle(cornerRadius: 8))
-                } else if item.kind == .image, let s = item.imageURL, let url = URL(string: s), let img = NSImage(contentsOf: url) {
+                } else if item.kind == .image, let s = item.imageURL, let url = URL(string: s), url.isFileURL,
+                          let img = ChatImages.cachedImage(atPath: url.path) {
                     Image(nsImage: img).resizable().scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: 260)
                         .clipShape(RoundedRectangle(cornerRadius: 8))

@@ -155,19 +155,24 @@ import Testing
             headers: ["Authorization": "Bearer sk-real-secret-token-999999"]
         )
         cfg.mcpServers["my_mcp"] = MCPServerConfig(
-            command: "npx", args: ["-y", "foo"],
+            command: "npx", args: ["-y", "foo", "--api-key", "mcp-arg-secret-1", "--token=mcp-arg-secret-2", "https://u:p@secret.example/mcp?k=1"],
             env: ["GITHUB_TOKEN": "ghp_verysecret12345"],
             headers: ["X-API-Key": "secret-mcp-header"]
         )
 
         let metricsFile = FileManager.default.temporaryDirectory.appendingPathComponent("diag-metrics-\(UUID().uuidString).jsonl")
         defer { try? FileManager.default.removeItem(at: metricsFile) }
-        try Data("{\"event\":\"llm_error\",\"error\":\"Authorization: Bearer sk-leaked-1234567890\"}\n".utf8).write(to: metricsFile)
+        let sampleMetrics = """
+        {"event":"llm_error","error":"Authorization: Bearer sk-leaked-1234567890"}
+        {"event":"radar","title":"Private Bank Balance - Chrome","old":0,"new":10}
+        {"event":"leisure_learn","key":"site:mybank.example","leisure":false,"sensitive":true}
+        """ + "\n"
+        try Data(sampleMetrics.utf8).write(to: metricsFile)
 
         let report = Diagnostics.buildReport(
             config: cfg,
             observations: [],
-            mcpStatus: ["my_mcp": "ok"],
+            mcpStatus: ["my_mcp": "failed: Bearer sk-status-leak-999999"],
             permissions: [.screenRecording: true],
             usageToday: .init(calls: 5, watcherCalls: 3, chatCalls: 2, inputTokens: 1000, outputTokens: 200),
             usageWeek: .init(),
@@ -180,7 +185,48 @@ import Testing
         #expect(!report.contains("ghp_verysecret12345"))
         #expect(!report.contains("secret-mcp-header"))
         #expect(!report.contains("sk-leaked-1234567890"))
+        #expect(!report.contains("mcp-arg-secret-1"))
+        #expect(!report.contains("mcp-arg-secret-2"))
+        #expect(!report.contains("sk-status-leak-999999"))
+        #expect(!report.contains("Private Bank Balance"))
+        #expect(!report.contains("mybank.example"))
         #expect(report.contains("<redacted>"))
         #expect(report.contains("relay.example/v1"))
+    }
+
+    @Test @MainActor func onboardingCustomPresetSetsOpenAIChatAndShowsAPIKey() {
+        let m = PermissionsModel()
+        m.applyPreset("anthropic")
+        #expect(m.providerType == .anthropic)
+        m.applyPreset("custom")
+        #expect(m.providerType == .openaiChat)
+        #expect(m.needsAPIKey)
+        m.baseURL = "http://localhost:11434/v1"
+        #expect(!m.needsAPIKey)
+        m.baseURL = "https://relay.example.com/v1"
+        #expect(m.needsAPIKey)
+    }
+
+    @Test func geminiPreservesDuplicateParallelToolCallsAndReasoningTokens() throws {
+        let opaque = #"{"functionCall":{"name":"read_file","args":{"path":"a.txt"}},"thoughtSignature":"sig1"}"#
+        let msg = LLMMessage(role: .assistant, content: [
+            .opaque(provider: "gemini", json: opaque),
+            .toolUse(id: "c1", name: "read_file", inputJSON: #"{"path":"a.txt"}"#),
+            .toolUse(id: "c2", name: "read_file", inputJSON: #"{"path":"b.txt"}"#),
+        ])
+        let body = GeminiProvider.body(LLMRequest(model: "gemini-3-flash", system: "", messages: [msg]))
+        let contents = try #require(body["contents"] as? [[String: Any]])
+        let parts = try #require(contents.first?["parts"] as? [[String: Any]])
+        let fcParts = parts.filter { $0["functionCall"] != nil }
+        #expect(fcParts.count == 2)
+
+        var dec = GeminiDecoder()
+        _ = try dec.consume(event: nil, data: #"{"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"thoughtsTokenCount":45}}"#)
+        let fin = dec.finish()
+        if case .done(let u, _) = fin.first {
+            #expect(u.inputTokens == 100 && u.outputTokens == 65 && u.reasoningTokens == 45)
+        } else {
+            Issue.record("expected .done")
+        }
     }
 }

@@ -154,7 +154,8 @@ final class DockedAvatarPanel {
     }
 
     private func defaultOrigin(side: CGFloat) -> NSPoint {
-        let v = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return NSPoint(x: 100, y: 100) }
+        let v = screen.visibleFrame
         return NSPoint(x: v.maxX - side - Self.margin, y: v.minY + v.height * 0.22)
     }
 
@@ -163,7 +164,8 @@ final class DockedAvatarPanel {
     private func settle() {
         var f = panel.frame
         let center = NSPoint(x: f.midX, y: f.midY)
-        let screen = NSScreen.screens.first { NSMouseInRect(center, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(center, $0.frame, false) })
+                ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let v = screen.visibleFrame
         f.origin.x = min(max(f.origin.x, v.minX + 2), v.maxX - f.width - 2)
         f.origin.y = min(max(f.origin.y, v.minY + 2), v.maxY - f.height - 2)

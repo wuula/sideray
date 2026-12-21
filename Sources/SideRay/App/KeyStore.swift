@@ -31,14 +31,28 @@ enum KeyStore {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         all[provider] = trimmed.isEmpty ? nil : trimmed
         do {
-            try FileManager.default.createDirectory(at: Paths.home, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: Paths.home, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
             let data = try JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys])
-            // Create with 0600 before any secret bytes land on disk.
-            if !FileManager.default.fileExists(atPath: file.path) {
-                FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            // Atomic 0600 write: create a sibling temp file with O_CREAT + 0600 so plaintext secrets
+            // are never written to a 0644 temp file (unlike Data.write(options: .atomic)).
+            let tmp = file.deletingLastPathComponent().appendingPathComponent(".keys-\(UUID().uuidString).tmp")
+            let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+            guard fd >= 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
-            try data.write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            do {
+                let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                try fh.write(contentsOf: data)
+                try fh.synchronize()
+                try fh.close()
+                if rename(tmp.path, file.path) != 0 {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: tmp)
+                throw error
+            }
             cache.withLock { $0 = all }
             return true
         } catch {

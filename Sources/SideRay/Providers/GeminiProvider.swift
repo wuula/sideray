@@ -36,7 +36,12 @@ struct GeminiProvider: LLMProvider {
             let opaqueParts = m.content.compactMap { c -> [String: Any]? in
                 if case .opaque("gemini", let json) = c { return JSON.dict(json) } else { return nil }
             }
-            let echoedCalls = Set(opaqueParts.compactMap { ($0["functionCall"] as? [String: Any])?["name"] as? String })
+            var echoedCounts: [String: Int] = [:]
+            for op in opaqueParts {
+                if let name = (op["functionCall"] as? [String: Any])?["name"] as? String {
+                    echoedCounts[name, default: 0] += 1
+                }
+            }
             for c in m.content {
                 switch c {
                 case .text(let t):
@@ -44,7 +49,9 @@ struct GeminiProvider: LLMProvider {
                 case .image(let data, let mt):
                     parts.append(["inlineData": ["mimeType": mt, "data": data.base64EncodedString()]])
                 case .toolUse(_, let n, let input):
-                    if !echoedCalls.contains(n) {
+                    if let remaining = echoedCounts[n], remaining > 0 {
+                        echoedCounts[n] = remaining - 1
+                    } else {
                         parts.append(["functionCall": ["name": n, "args": JSON.object(input) ?? [:]]])
                     }
                 case .toolResult(let id, let content, let isError):
@@ -90,8 +97,10 @@ struct GeminiDecoder: StreamDecoder, Sendable {
         }
         if let u = obj["usageMetadata"] as? [String: Any] {
             usage.inputTokens = u["promptTokenCount"] as? Int ?? usage.inputTokens
-            usage.outputTokens = (u["candidatesTokenCount"] as? Int ?? 0) + (u["thoughtsTokenCount"] as? Int ?? 0)
+            let thoughts = u["thoughtsTokenCount"] as? Int
+            usage.outputTokens = (u["candidatesTokenCount"] as? Int ?? 0) + (thoughts ?? 0)
             usage.cacheReadTokens = u["cachedContentTokenCount"] as? Int ?? usage.cacheReadTokens
+            if let thoughts { usage.reasoningTokens = thoughts }
         }
         var out: [LLMEvent] = []
         for cand in obj["candidates"] as? [[String: Any]] ?? [] {

@@ -57,8 +57,13 @@ struct AppleScriptTool: Tool {
 
     func assess(_ input: [String: Any]) -> (risk: Risk, summary: String) {
         let script = input.str("script") ?? ""
-        let firstLine = script.split(separator: "\n").first.map(String.init) ?? ""
-        return (RiskPolicy.appleScript(script), L10n.s("运行脚本：\(firstLine.prefix(80))", "Run script: \(firstLine.prefix(80))"))
+        let lines = script.split(separator: "\n", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let meaningful = lines.filter { !($0.hasPrefix("--") || $0.hasPrefix("//") || $0.hasPrefix("#") || $0.hasPrefix("/*")) }
+        let preview = (meaningful.isEmpty ? lines : meaningful).prefix(2).joined(separator: " ; ")
+        let suffix = lines.count > 2 ? " (+\(lines.count - 2) lines)" : ""
+        return (RiskPolicy.appleScript(script), L10n.s("运行脚本：\(preview.prefix(100))\(suffix)", "Run script: \(preview.prefix(100))\(suffix)"))
     }
 
     func run(_ input: [String: Any], context: ToolContext) async -> ToolResult {
@@ -89,7 +94,8 @@ struct OpenTool: Tool {
     }
 
     func assess(_ input: [String: Any]) -> (risk: Risk, summary: String) {
-        (.safe, L10n.s("打开：\(input.str("target") ?? "")", "Open: \(input.str("target") ?? "")"))
+        let target = input.str("target") ?? ""
+        return (RiskPolicy.openTarget(target), L10n.s("打开：\(target)", "Open: \(target)"))
     }
 
     func run(_ input: [String: Any], context: ToolContext) async -> ToolResult {

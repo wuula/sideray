@@ -72,7 +72,8 @@ enum Debrief {
         """)
         do {
             let r = try ProviderFactory.resolve(.chat, config: configStore.config)
-            let req = LLMRequest(model: r.model, system: Persona.system(), messages: [.user(prompt)], maxTokens: 4096, effort: r.effort)
+            let req = LLMRequest(model: r.model, system: Persona.system(), messages: [.user(prompt)],
+                                 maxTokens: 4096, effort: r.effort, extraBodyJSON: r.extraBodyJSON)
             var text = ""
             for try await ev in r.provider.stream(req) { if case .textDelta(let t) = ev { text += t } }
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)

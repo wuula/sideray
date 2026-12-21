@@ -154,16 +154,21 @@ private func cal() -> Calendar {
         #expect(g.currentGap(now: t0.addingTimeInterval(60)) == 15 * 60)
         #expect(g.dailyBudget(now: t0.addingTimeInterval(60), calendar: cal()) == 7)
 
-        // Backoff on ignore / dislike clears warmth and stretches the gap.
+        // Ignored / disliked never stretch the cooldown or wipe warmth; only explicit paceOffset slows shares down.
         g.record(.ignored, at: t0.addingTimeInterval(70))
-        #expect(g.currentGap(now: t0.addingTimeInterval(80)) == 2 * 3600)
+        #expect(g.currentGap(now: t0.addingTimeInterval(80)) == 15 * 60)
         g.record(.disliked, at: t0.addingTimeInterval(90))
-        #expect(g.currentGap(now: t0.addingTimeInterval(100)) == 8 * 3600)
-        #expect(g.warmth(now: t0.addingTimeInterval(100)) == 0)
+        #expect(g.currentGap(now: t0.addingTimeInterval(100)) == 15 * 60)
+        #expect(g.warmth(now: t0.addingTimeInterval(100)) == 3)
 
-        // Opening again resets backoff and warms back up.
-        g.record(.opened, at: t0.addingTimeInterval(110))
-        #expect(g.currentGap(now: t0.addingTimeInterval(120)) == 30 * 60)
+        // Explicit quieter paceOffset stretches gap and reduces daily budget.
+        var quiet = gate()
+        quiet.paceOffset = 1
+        #expect(quiet.currentGap(now: t0) == 3600 * 1.6)
+        #expect(quiet.dailyBudget(now: t0, calendar: cal()) == 2)
+        quiet.paceOffset = -1
+        #expect(quiet.currentGap(now: t0) == 3600 * 0.6)
+        #expect(quiet.dailyBudget(now: t0, calendar: cal()) == 6)
 
         var b = gate { $0.shareGapHours = 0; $0.sharesPerDay = 1 }
         b.recordDelivered(at: t0)
@@ -211,8 +216,8 @@ private func cal() -> Calendar {
         c.noteActivity(now: now)                       // curated just now → no new curation, but sweep + deliver
         #expect(c.items.first { $0.id == "old" }?.reaction == .ignored)      // unopened for > 48 h
         #expect(c.items.contains { $0.id == "stale" } == false)              // never delivered, expired
-        // "old" was delivered 50 h ago; even with the gap doubled to 8 h by the ignore, "q" may go out now.
-        #expect(c.items.first { $0.id == "q" }?.isDelivered == true && c.gate.streak == 1)
+        // "old" was delivered 50 h ago; ignoring never increases backoff, and "q" goes out normally.
+        #expect(c.items.first { $0.id == "q" }?.isDelivered == true && c.gate.streak == 0)
         #expect(changes > 0)
         c.react("q", .opened)
         c.react("q", .liked)
@@ -235,7 +240,7 @@ private func cal() -> Calendar {
         #expect(c.items[0].isDelivered && c.unread == 1 && c.inbox.count == 1)
         Paths.ensureDirectories()                      // the app does this at launch; feedback.md lives in memory/
         c.react("q", .disliked)
-        #expect(c.unread == 0 && c.gate.streak == 2)
+        #expect(c.unread == 0 && c.gate.streak == 0)
         #expect(c.avoid(now: now).facts.isEmpty)                       // seeded item has no fact id
         var withFact = item("f", created: now)
         withFact.factID = "g1"

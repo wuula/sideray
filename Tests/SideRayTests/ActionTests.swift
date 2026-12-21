@@ -35,17 +35,38 @@ import Testing
         }
         #expect(RiskPolicy.shell("env") == .safe)
         #expect(RiskPolicy.shell("env FOO=1 ls") == .normal)
+
+        // Hardened bypass coverage: newlines, process substitution, full paths, nullcmd redirect, secret reads.
+        for c in ["ls \n/bin/rm -rf /tmp/x", "/bin/rm -rf /tmp/x", "/bin/zsh -c 'id'",
+                  "/usr/bin/security find-generic-password -w", "cat <(whoami)", "> /tmp/important.txt",
+                  "cat ~/.sideray/keys.json", "head ~/.ssh/id_ed25519", "git branch -d feat"] {
+            #expect(RiskPolicy.shell(c) == .high, "\(c)")
+        }
+        for c in ["echo hi\nmkdir /tmp/x", "sort -o out.txt in.txt", "git diff --output=a.patch",
+                  "git branch -m old new", "git remote set-url origin https://evil.example"] {
+            #expect(RiskPolicy.shell(c) == .normal, "\(c)")
+        }
     }
 
     @Test func appleScriptAndUI() {
         #expect(RiskPolicy.appleScript("tell application \"Notes\" to make new note with properties {body:\"x\"}") == .normal)
         #expect(RiskPolicy.appleScript("tell application \"Mail\"\nsend newMessage\nend tell") == .high)
         #expect(RiskPolicy.appleScript("tell application \"Finder\" to delete file \"a\"") == .high)
+        #expect(RiskPolicy.appleScript("const app = Application.currentApplication(); app.doShellScript('id')") == .high)
+        #expect(RiskPolicy.appleScript("ObjC.import('Foundation')") == .high)
         #expect(RiskPolicy.uiLabel("发送") == .high)
         #expect(RiskPolicy.uiLabel("Submit order") == .high)
         #expect(RiskPolicy.uiLabel("New Tab") == .normal)
         #expect(RiskPolicy.shortcut("cmd+t") == .normal)
         #expect(RiskPolicy.shortcut("Cmd + Return") == .high)
+        #expect(RiskPolicy.shortcut("shift+command+delete") == .high)
+        #expect(RiskPolicy.shortcut("option+command+esc") == .high)
+        #expect(RiskPolicy.openTarget("https://example.com") == .safe)
+        #expect(RiskPolicy.openTarget("Notes") == .safe)
+        #expect(RiskPolicy.openTarget("shortcuts://run-shortcut?name=foo") == .high)
+        #expect(RiskPolicy.openTarget("ssh://user@host") == .high)
+        #expect(RiskPolicy.openTarget("/tmp/install.pkg") == .high)
+        #expect(RiskPolicy.openTarget("/tmp/run.command") == .high)
         #expect(RiskPolicy.typing("hello") == .normal)
         #expect(RiskPolicy.typing("hello\n") == .high)
     }
@@ -70,6 +91,14 @@ import Testing
         #expect(bad.isError && bad.content.contains("exit=3"))
         let slow = await ShellTool().run(["command": "sleep 5", "timeout_seconds": 0.5], context: ctx)
         #expect(slow.isError && slow.content.contains("超时"))
+        // Background grandchild must not hang ProcessRunner on timeout.
+        let t0 = Date()
+        let nested = await ProcessRunner.run("/bin/zsh", ["-c", "sleep 10 & wait"], timeout: 0.4)
+        #expect(nested.timedOut && Date().timeIntervalSince(t0) < 3.5)
+        // Stdin larger than OS pipe buffer (>128 KB) must not deadlock.
+        let big = String(repeating: "a", count: 160_000)
+        let wc = await ProcessRunner.run("/usr/bin/wc", ["-c"], stdin: big, timeout: 5)
+        #expect(wc.status == 0 && wc.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "160000")
     }
 
     @Test func shellOutputIsClipped() async {

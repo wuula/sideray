@@ -123,9 +123,12 @@ import Testing
         for ok in ["https://example.com/a", "http://news.ycombinator.com", "https://fdroid.org", "https://172.32.0.1/"] {
             #expect(WebPage.isAllowed(URL(string: ok)!), "\(ok)")
         }
-        for bad in ["file:///etc/passwd", "ftp://example.com", "http://localhost:3000", "http://127.0.0.1/", "http://10.0.0.5",
-                    "http://192.168.1.1", "http://172.16.0.1", "http://169.254.169.254/latest", "http://printer.local",
-                    "http://[::1]:8080/", "http://[fd00::1]/"] {
+        for bad in ["file:///etc/passwd", "ftp://example.com", "http://localhost:3000", "http://localhost./",
+                    "http://127.0.0.1/", "http://127.1/", "http://2130706433/", "http://0x7f000001/", "http://0177.0.0.1/",
+                    "http://10.0.0.5", "http://100.64.0.1/", "http://192.168.1.1", "http://172.16.0.1",
+                    "http://169.254.169.254/latest", "http://printer.local",
+                    "http://[::1]:8080/", "http://[0:0:0:0:0:0:0:1]/", "http://[fd00::1]/", "http://[fe90::1]/",
+                    "http://[::ffff:127.0.0.1]/", "http://[::ffff:169.254.169.254]/"] {
             #expect(!WebPage.isAllowed(URL(string: bad)!), "\(bad)")
         }
     }

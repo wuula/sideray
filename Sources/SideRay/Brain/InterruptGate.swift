@@ -92,38 +92,26 @@ struct InterruptGate {
         evaluate(urgency: maxUrgency, topic: "__probe__", channel: channel, situation: situation, now: now).allowed
     }
 
-    /// −2…−1 (welcome: replies / acted-on remarks lately), 0, or +1…+2 (one level per two dismissals
-    /// lately — a single dismissal only touches its topic; later acceptances earn it back). Always 0 when not adaptive.
+    /// −2…−1 (welcome: replies / acted-on remarks lately), 0, or explicit `paceOffset` (+1…+2 when the user asks
+    /// to speak less). Never auto-throttles on Esc/ignored — only explicit pace commands reduce frequency.
     func channelShift(_ channel: Channel, now: Date = Date()) -> Int {
-        guard config.adaptiveThreshold else { return 0 }
-        let recent = { (d: [Date]?) in (d ?? []).filter { now.timeIntervalSince($0) < Self.channelMemory } }
-        let dismissed = recent(channelDismissed[channel])
-        let accepted = recent(channelAccepted[channel])
         let learned: Int
-        if dismissed.isEmpty {
+        if config.adaptiveThreshold {
+            let accepted = (channelAccepted[channel] ?? []).filter { now.timeIntervalSince($0) < Self.channelMemory }
             if accepted.count >= 5 { learned = -2 }
             else if accepted.count >= 2 { learned = -1 }
             else { learned = 0 }
         } else {
-            let last = dismissed.max()!
-            let earnedBack = accepted.filter { $0 > last }.count
-            if earnedBack >= dismissed.count + 3 {
-                learned = -1
-            } else {
-                learned = max(0, min(2, (dismissed.count - earnedBack) / 2))
-            }
+            learned = 0
         }
         return max(-2, min(2, learned + paceOffset))
     }
 
-    /// Starting threshold, moved by the channel's recent reactions and raised one level per topic dismissal in the
-    /// last week (if adaptive).
+    /// Starting threshold moved by positive engagement and explicit `paceOffset` (never raised implicitly by Esc).
     func effectiveMinUrgency(topic: String, channel: Channel = .screen, now: Date = Date()) -> Urgency {
         let base = config.minUrgency
-        guard config.adaptiveThreshold else { return base }
-        let n = (dismissals[Self.normalize(topic)] ?? []).filter { now.timeIntervalSince($0) < Self.dismissalMemory }.count
         let levels: [Urgency] = [.low, .medium, .high]
-        let idx = min(max(0, levels.firstIndex(of: base)! + channelShift(channel, now: now) + n), levels.count - 1)
+        let idx = min(max(0, levels.firstIndex(of: base)! + channelShift(channel, now: now)), levels.count - 1)
         return levels[idx]
     }
 
@@ -146,32 +134,16 @@ struct InterruptGate {
         spokenAt.removeAll { now.timeIntervalSince($0) > 3600 }
     }
 
-    /// `channel` nil = not a reminder (small talk): only the per-topic memory is touched.
+    /// `channel` nil = not a reminder (small talk): only explicit mute is recorded.
+    /// Esc (`.dismissed`) and `.ignored` never raise cooldowns or thresholds — only explicit pace commands do.
     mutating func record(_ reaction: Reaction, topic: String, channel: Channel? = .screen, at now: Date = Date()) {
         let topic = Self.normalize(topic)
-        switch reaction {
-        case .dismissed:
-            dismissals[topic, default: []].append(now)
-        case .muted:
+        if reaction == .muted {
             mutedUntil[topic] = now.addingTimeInterval(Self.muteDuration)
-            dismissals[topic, default: []].append(now)
-        case .accepted:
-            // Engagement earns back one level.
-            if var d = dismissals[topic], !d.isEmpty { d.removeFirst(); dismissals[topic] = d }
-        case .ignored:
-            break
         }
-        guard let channel else { return }
-        switch reaction {
-        case .dismissed, .muted:
-            channelDismissed[channel, default: []].append(now)
-            channelDismissed[channel]!.removeAll { now.timeIntervalSince($0) > Self.channelMemory }
-        case .accepted:
-            channelAccepted[channel, default: []].append(now)
-            channelAccepted[channel]!.removeAll { now.timeIntervalSince($0) > Self.channelMemory }
-        case .ignored:
-            break
-        }
+        guard let channel, reaction == .accepted else { return }
+        channelAccepted[channel, default: []].append(now)
+        channelAccepted[channel]!.removeAll { now.timeIntervalSince($0) > Self.channelMemory }
     }
 
     static func normalize(_ topic: String) -> String {

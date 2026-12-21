@@ -24,11 +24,19 @@ final class SpeechInput {
 
     private var backend: (any SpeechBackend)?
     private(set) var isRunning = false
+    private var starting = false
+    private var generation = 0
 
     /// `.external` = caller pushes buffers via `feed(_:)` (self-test: TTS → STT round trip).
     func start(locale: String, source: Source = .microphone) async throws {
-        guard !isRunning else { return }
+        guard !isRunning, !starting else { return }
+        starting = true
+        generation += 1
+        let gen = generation
+        defer { if gen == generation { starting = false } }
+
         if case .microphone = source { try await Self.ensurePermissions() }
+        guard gen == generation else { return }
 
         let engine: any SpeechBackend
         if #available(macOS 26, *) {
@@ -41,6 +49,10 @@ final class SpeechInput {
             onPartial: { [weak self] t in self?.onPartial?(t) },
             onStatus: { [weak self] s in self?.onStatus?(s) }
         )
+        guard gen == generation else {
+            engine.cancel()
+            return
+        }
         backend = engine
         isRunning = true
     }
@@ -51,6 +63,8 @@ final class SpeechInput {
 
     /// Stop listening and return the final transcript.
     func stop() async -> String {
+        generation += 1
+        starting = false
         guard isRunning, let b = backend else { return "" }
         isRunning = false
         backend = nil
@@ -58,6 +72,8 @@ final class SpeechInput {
     }
 
     func cancel() {
+        generation += 1
+        starting = false
         guard isRunning, let b = backend else { return }
         isRunning = false
         backend = nil
@@ -157,7 +173,16 @@ private final class ModernSpeechBackend: SpeechBackend {
         if let engine {
             Self.installTap(on: engine.inputNode, converter: conv, continuation: cont)
             engine.prepare()
-            try engine.start()
+            do {
+                try engine.start()
+            } catch {
+                engine.inputNode.removeTap(onBus: 0)
+                cont.finish()
+                resultsTask?.cancel()
+                resultsTask = nil
+                Task { await analyzer.cancelAndFinishNow() }
+                throw error
+            }
         }
 
         self.engine = engine
@@ -211,6 +236,7 @@ private final class ModernSpeechBackend: SpeechBackend {
 
 @MainActor
 private final class LegacySpeechBackend: SpeechBackend {
+    private var recognizer: SFSpeechRecognizer?
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -221,16 +247,16 @@ private final class LegacySpeechBackend: SpeechBackend {
     func start(locale: String, source: SpeechInput.Source,
                onPartial: @escaping @MainActor (String) -> Void,
                onStatus: @escaping @MainActor (String) -> Void) async throws {
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)), recognizer.isAvailable else {
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)), recognizer.isAvailable,
+              recognizer.supportsOnDeviceRecognition else {
             throw SpeechInput.InputError.unsupportedLocale(locale)
         }
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            req.requiresOnDeviceRecognition = true
-        }
+        req.requiresOnDeviceRecognition = true
         latestText = ""
         finished = false
+        self.recognizer = recognizer
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let isFinal = (result?.isFinal ?? false) || error != nil
@@ -250,7 +276,16 @@ private final class LegacySpeechBackend: SpeechBackend {
             let eng = AVAudioEngine()
             Self.installTap(on: eng.inputNode, request: RequestBox(req))
             eng.prepare()
-            try eng.start()
+            do {
+                try eng.start()
+            } catch {
+                eng.inputNode.removeTap(onBus: 0)
+                req.endAudio()
+                task?.cancel()
+                task = nil
+                self.recognizer = nil
+                throw error
+            }
             engine = eng
         }
         request = req
@@ -282,6 +317,7 @@ private final class LegacySpeechBackend: SpeechBackend {
         task?.cancel()
         task = nil
         request = nil
+        recognizer = nil
         return latestText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -299,6 +335,7 @@ private final class LegacySpeechBackend: SpeechBackend {
         task?.cancel()
         task = nil
         request = nil
+        recognizer = nil
         finished = true
         resumeFinishWaiter()
     }

@@ -65,9 +65,10 @@ enum ModelCatalog {
         }
 
         let path: String
+        let trimmedBase = effectiveBase.hasSuffix("/") ? String(effectiveBase.dropLast()) : effectiveBase
         switch type {
-        case .anthropic: path = "v1/models"
-        case .gemini: path = "v1beta/models"
+        case .anthropic: path = trimmedBase.hasSuffix("/v1") ? "models" : "v1/models"
+        case .gemini: path = trimmedBase.hasSuffix("/v1beta") ? "models" : "v1beta/models"
         case .openaiResponses, .openaiChat: path = "models"
         }
         guard let url = HTTPStreaming.endpoint(effectiveBase, path) else {

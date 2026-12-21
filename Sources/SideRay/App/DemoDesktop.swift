@@ -624,7 +624,7 @@ private struct Thumb: View {
                 VStack(spacing: key * 0.25) {
                     ForEach(0..<3) { r in
                         HStack(spacing: key * 0.25) {
-                            ForEach(0..<(9 - r)) { c in
+                            ForEach(0..<(9 - r), id: \.self) { c in
                                 RoundedRectangle(cornerRadius: key * 0.18)
                                     .fill(Color.white.opacity((r + c + index) % 4 == 0 ? 0.85 : 0.55))
                                     .frame(width: key, height: key)

@@ -30,6 +30,7 @@ actor Journal {
             throw JournalError.open(msg)
         }
         db = handle
+        sqlite3_busy_timeout(handle, 3000)
         let schema = """
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;

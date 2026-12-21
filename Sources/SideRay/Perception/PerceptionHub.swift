@@ -87,7 +87,7 @@ final class PerceptionHub {
     private func reconcile() {
         if shouldRun {
             context.start()
-            guard !screen.isRunning, CGPreflightScreenCaptureAccess() else { return }
+            guard !screen.isRunning, !screen.isStarting, CGPreflightScreenCaptureAccess() else { return }
             Task {
                 do {
                     try await screen.start(settings: screenSettings(), preferredFrame: context.current.windowFrame)
@@ -98,6 +98,7 @@ final class PerceptionHub {
             }
         } else {
             context.stop()
+            latestKeyframe = nil
             Task { await screen.stop(); onStatusChange?() }
         }
         onStatusChange?()
@@ -141,6 +142,12 @@ final class PerceptionHub {
     /// Rules first (excluded apps, private windows, the user's own list), then what was learned about the site:
     /// a site learned to be private is never captured; one we haven't asked about yet is held back for the second
     /// or two it takes to ask (host only), unless asking isn't possible right now.
+    /// Full privacy evaluation (static rules + learned sensitive sites + in-flight site check).
+    /// Used by both `PerceptionHub` and `Conversation.prepare` so learned private sites are never bypassed.
+    func evaluatePrivacy(for ctx: ScreenContext) -> PrivacyDecision {
+        privacyDecision(ctx)
+    }
+
     private func privacyDecision(_ ctx: ScreenContext) -> PrivacyDecision {
         let rules = PrivacyFilter.evaluate(ctx, config: config.privacy)
         guard !rules.isBlocked, ctx.isBrowser,
@@ -159,6 +166,7 @@ final class PerceptionHub {
         let decision = privacyDecision(ctx)
         if decision != privacy {
             privacy = decision
+            if decision.isBlocked { latestKeyframe = nil }
             screen.setPrivacy(decision)
             onStatusChange?()
         }
@@ -179,6 +187,9 @@ final class PerceptionHub {
     }
 
     private func handleKeyframe(_ kf: Keyframe) {
+        // Re-check privacy on MainActor: a frame captured milliseconds before switching into a private
+        // window can arrive after handleContext already flipped `privacy` to blocked.
+        guard shouldRun, !privacy.isBlocked else { return }
         latestKeyframe = kf
         lastSkipReason = nil
         Metrics.log("keyframe", ["bytes": kf.jpeg.count, "w": kf.width, "h": kf.height,
@@ -253,6 +264,7 @@ final class PerceptionHub {
                 if let n = await self.journal?.prune(olderThanDays: days), n > 0 {
                     Log.app.info("journal pruned \(n) rows")
                 }
+                ChatImages.prune(olderThan: 14)
                 await self.refreshUsage()
                 try? await Task.sleep(for: .seconds(600))
                 await self.screen.update(settings: self.screenSettings(), preferredFrame: self.context.current.windowFrame)

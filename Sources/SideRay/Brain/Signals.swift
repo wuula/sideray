@@ -384,17 +384,12 @@ enum DailyGoal {
     /// Once given up, ask again at most this often (in case things changed).
     static let retryDays = 7
 
-    /// Ask after 5:00, once per day, only if today's goal isn't written yet — and stop pestering someone who keeps not
-    /// answering: after `giveUpAfter` unanswered mornings, only once every `retryDays` until they answer again (or a
-    /// goal turns up some other way, e.g. said in a chat). No setting.
+    /// Ask after 5:00, once per day, only if today's goal isn't written yet.
+    /// Never stops asking automatically just because previous mornings went unanswered.
     static func shouldAsk(now: Date, lastAskedDay: String?, goalWrittenToday: Bool, unanswered: Int = 0,
                           calendar: Calendar = .current) -> Bool {
         guard !goalWrittenToday, calendar.component(.hour, from: now) >= 5 else { return false }
         guard lastAskedDay != dayKey(now, calendar: calendar) else { return false }
-        if unanswered >= giveUpAfter, let last = lastAskedDay.flatMap({ date($0, calendar: calendar) }),
-           let days = calendar.dateComponents([.day], from: last, to: calendar.startOfDay(for: now)).day, days < retryDays {
-            return false
-        }
         return true
     }
 

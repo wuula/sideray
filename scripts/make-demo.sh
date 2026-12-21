@@ -29,7 +29,7 @@ for lang in ${@:-en zh}; do
   # Quiet, model-free config: no proactive watcher, no morning question, no debrief, no speech.
   cat > "$HOME_DIR/config.json" <<JSON
 {
-  "ui": { "language": "$lang", "speakRemarks": false, "speakTypedReplies": false, "showAvatar": true },
+  "ui": { "language": "$lang", "speakRemarks": false, "speakAnswers": false, "showAvatar": true },
   "watcher": { "enabled": false, "dailyGoalPrompt": false, "debriefTime": null }
 }
 JSON

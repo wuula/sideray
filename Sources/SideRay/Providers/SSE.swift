@@ -52,6 +52,7 @@ enum HTTPStreaming {
         _ request: URLRequest, decoder: D, label: String
     ) -> AsyncThrowingStream<LLMEvent, Error> {
         let usageKind = UsageContext.kind
+        let estInput = UsageContext.estimatedInputTokens
         return AsyncThrowingStream { continuation in
             let task = Task {
                 let start = Date()
@@ -61,14 +62,29 @@ enum HTTPStreaming {
                 var finished = false
                 var usageRecorded = false
                 var got200 = false
+                var emittedChars = 0
+                func fallbackUsage() -> LLMUsage {
+                    let inTok = estInput > 0 ? estInput : max(0, (request.httpBody?.count ?? 0) / 4)
+                    let outTok = emittedChars > 0 ? max(1, emittedChars / 3) : 0
+                    return LLMUsage(inputTokens: inTok, outputTokens: outTok)
+                }
                 func emit(_ events: [LLMEvent]) {
                     for e in events {
                         switch e {
-                        case .textDelta, .toolCall: if firstToken == nil { firstToken = Date() }
+                        case .textDelta(let s):
+                            if firstToken == nil { firstToken = Date() }
+                            emittedChars += s.count
+                        case .reasoningDelta(let s):
+                            emittedChars += s.count
+                        case .toolCall(_, _, let args):
+                            if firstToken == nil { firstToken = Date() }
+                            emittedChars += args.count
                         case .done(let usage, let stop):
                             finished = true
                             usageRecorded = true
-                            UsageTracker.shared.record(kind: usageKind, usage: usage)
+                            let effective = (usage.inputTokens == 0 && usage.outputTokens == 0 && (estInput > 0 || emittedChars > 0))
+                                ? fallbackUsage() : usage
+                            UsageTracker.shared.record(kind: usageKind, usage: effective)
                             let ttft = firstToken.map { Int($0.timeIntervalSince(start) * 1000) } ?? -1
                             Metrics.log("llm", ["provider": label, "ttft_ms": ttft,
                                                 "total_ms": Int(Date().timeIntervalSince(start) * 1000),
@@ -103,13 +119,13 @@ enum HTTPStreaming {
                         }
                     }
                     if !finished { emit(decoder.finish()) }
-                    if !usageRecorded { UsageTracker.shared.record(kind: usageKind, usage: .init()) }
+                    if !usageRecorded { UsageTracker.shared.record(kind: usageKind, usage: fallbackUsage()) }
                     continuation.finish()
                 } catch {
-                    // Consumer stopped reading (early exit / superseded) — still count the billable HTTP 200 call.
+                    // Consumer stopped reading (early exit / superseded) — still count the billable HTTP 200 call & tokens.
                     let cancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
                     if got200 && !usageRecorded {
-                        UsageTracker.shared.record(kind: usageKind, usage: .init())
+                        UsageTracker.shared.record(kind: usageKind, usage: fallbackUsage())
                     }
                     if !cancelled { Metrics.log("llm_error", ["provider": label, "error": String(describing: error).prefix(300).description]) }
                     continuation.finish(throwing: error)

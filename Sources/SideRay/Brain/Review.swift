@@ -58,7 +58,7 @@ enum Review {
         do {
             let r = try ProviderFactory.resolve(.chat, config: cfg)
             let req = LLMRequest(model: r.model, system: Persona.system(), messages: [.user(prompt)],
-                                 maxTokens: 4096, effort: r.effort)
+                                 maxTokens: 4096, effort: r.effort, extraBodyJSON: r.extraBodyJSON)
             var text = ""
             for try await ev in r.provider.stream(req) { if case .textDelta(let t) = ev { text += t } }
             guard let parsed = parse(text) else {

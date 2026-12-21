@@ -538,7 +538,7 @@ struct CompanionConfig: Codable, Equatable, Sendable {
     /// focus (still never mid-typing). "back" / "break" moments aren't affected either way.
     var quietWhenFocused = true
     /// Moved to another site/app and stayed 20 s → a task-boundary moment, at most once per this many minutes. 0 = off.
-    var switchMinutes: Double = 0
+    var switchMinutes: Double = 15
     /// P8: now and then share a link / video card about one of the user's interests (pops up like small talk).
     var sharesEnabled = false
     /// Starting daily budget (expands dynamically up to 3× as the user clicks/likes shares).

@@ -102,7 +102,7 @@ final class Conversation {
                 if mode != .explain { self.noteTurn(user: Prompting.withQuote(question, replyingTo), assistant: text) }
                 handlers.onFinish(text)
             } catch is CancellationError {
-            } catch let e as URLError where e.code == .cancelled {
+            } catch let e as URLError where e.code == .cancelled && Task.isCancelled {
             } catch {
                 handlers.onError(String(describing: error))
             }
@@ -128,7 +128,7 @@ final class Conversation {
         let config = configStore.config
         let resolved = try ProviderFactory.resolve(.chat, config: config)
         let ctx = await perception.context.refreshSettled()
-        let privacy = PrivacyFilter.evaluate(ctx, config: config.privacy)
+        let privacy = perception.evaluatePrivacy(for: ctx)
 
         var frame: Keyframe?
         if !privacy.isBlocked {

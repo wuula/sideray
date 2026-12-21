@@ -47,11 +47,11 @@ SideRay takes the other half of that idea: an assistant that is **always looking
 ### Key Features
 
 - 🖥️ **Sees what you see**: event-driven screen + accessibility context (no constant video stream), with exclusion zones for password managers, private windows and sensitive sites.
-- 🗣️ **Speaks first, briefly**: terminal errors, drifting from today's goal, a missing attachment or typo before you hit send. A built-in interrupt budget keeps it quiet most of the time; press `Esc` and it learns to say that kind of thing less.
+- 🗣️ **Speaks first, briefly**: terminal errors, drifting from today's goal, a missing attachment or typo before you hit send. Proactively active by default — tell her *"talk less"* or *"no small talk while coding"* anytime to dial the pace down.
 - 📅 **A daily rhythm**: in the morning she asks for today's one important thing (what "drifting" is measured against); in the evening she writes a short debrief.
 - 🎙️ **Ask anytime**: `⌥Space` to type, hold right `⌥` to talk, double-tap right `⌥` for "take a look at my screen".
 - 🛠️ **Hands when you want them**: Shell, AppleScript, keyboard shortcuts and accessibility clicks — scripts first, not slow see-and-click loops. Hardened risk policy gates destructive commands, inline interpreters (`python -c`, `node -e`), subshells, and outbound sends behind explicit confirmation; chat apps like WeChat are read-only by default.
-- 💬 **Friend mode (optional)**: unifies casual off-screen small talk and curated interest shares into one popup + spoken summary + clickable detail card. Frequency adapts dynamically to how you react — opening or liking warms it up, dismissing backs it off.
+- 💬 **Friend mode (optional)**: unifies casual off-screen small talk and curated interest shares into one popup + spoken summary + clickable detail card. Engagement warms the pace up, and she never silently slows down unless you explicitly ask her to talk less.
 - 🧠 **Remembers you (optional)**: picks up your plans, projects and the people you mention, stored strictly locally on your Mac.
 - 🫧 **A face on your desktop**: a small figure at the edge of the screen — still when idle, animated only while listening / thinking / speaking. **Hot-swap in your own PNG or animated GIF / APNG / WebP.**
 - 🔌 **Bring your own model**: 1-click presets for **OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Ollama, and LM Studio**, live `/models` catalog fetch, and separate models for watching (fast, no thinking) vs. chatting (smart). Optional OpenAI Realtime voice and Gemini Live vision.
@@ -92,9 +92,10 @@ SideRay follows your macOS language automatically (**English** and **简体中�
 | Hold right `⌥` | Talk |
 | Double-tap right `⌥` | "Take a look at my screen" |
 | `⌃⌥P` | Pause / resume watching |
+| `⌃⌥S` | Stop speaking / interrupt realtime call |
 | `⌃⌥Space` | Realtime voice call (only when enabled) |
 | `⌘F` (in chat) | Search conversation history |
-| `Esc` | Dismiss what she just said — she'll say that kind of thing less |
+| `Esc` | Dismiss the current bubble (never secretly slows her down) |
 
 All shortcuts can be changed in Settings. Every optional feature has a **?** explaining what it does, what it needs, what it costs and what leaves your Mac.
 
@@ -102,7 +103,7 @@ All shortcuts can be changed in Settings. Every optional feature has a **?** exp
 
 SideRay itself is free; you pay your model provider directly with your own key (or run locally for $0 via Ollama / LM Studio / MLX).
 
-- **Watching** is one call to your *watcher* model with a downscaled screenshot — on app switches, terminal errors, pre-send checks, and every 10 minutes while active. At most one look every 10 s, and none after 2 minutes of inactivity. Proactive remarks are capped at 4 per hour.
+- **Watching** is one call to your *watcher* model with a downscaled screenshot — on app switches, terminal errors, pre-send checks, and every 10 minutes while active (tips & small talk upgrade to your smarter *chat* model when vision-compatible). At most one routine look every 10 s, and none after 2 minutes of inactivity. Proactive pace starts active by default and can be dialed down anytime by telling her *"be quieter"*.
 - **Daily safety caps**: built-in usage tracking (`~/.sideray/usage.json`) pauses background watching once your configured daily call or token budget is reached (default 400 calls / 2M tokens/day; 0 = unlimited), while **never blocking your own chat**.
 - Use a **cheap, fast vision model for watching** (with reasoning/thinking turned off) and save the smart one for conversations.
 - Optional features show their own cost notes in each **?**. Realtime voice and live vision are billed continuously and cost far more than regular watching.
@@ -114,11 +115,11 @@ SideRay looks at your screen, so please read this:
 - **Where data goes**: screenshots and on-screen text are sent only to **the model provider you configure**, with your own API key. There is no SideRay server.
 - **What is never captured**: apps you exclude (password managers are excluded by default), sensitive sites and private/incognito windows — matching frames are dropped before anything is sent.
 - **Where data lives**: everything stays on your Mac in `~/.sideray/` (config, chat history, activity timeline, memories, usage stats). API keys are in `~/.sideray/keys.json` (mode `0600`). Screenshots are never stored on disk.
-- **Full visibility & control**: inspect the last 30 watcher decisions in **Settings → Observations**, export sanitized diagnostics (keys & URL credentials automatically redacted) for bug reports, or pause anytime with `⌃⌥P` (the menu-bar face closes its eyes while paused).
+- **Full visibility & control**: inspect recent watcher decisions in **Settings → Proactive**, export sanitized diagnostics (keys & URL credentials automatically redacted) for bug reports, or pause anytime with `⌃⌥P` (the menu-bar face closes its eyes while paused).
 
 ## Custom avatar
 
-Settings → General → Avatar → **Choose Image…** — the caption, chat window and desktop figure all switch together. A square PNG with a transparent background works best.
+Settings → General → Avatar → **Add…** (or drag an image onto the desktop figure) — the caption, chat window and desktop figure all switch together. A square PNG with a transparent background works best.
 
 You can also give her a different picture for each state (listening, thinking, speaking, …) and use **animated GIF / APNG / WebP**. Click the **?** next to the avatar setting for file names and tips.
 

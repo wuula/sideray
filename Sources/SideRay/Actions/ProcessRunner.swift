@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Runs a process with a timeout, capturing output without deadlocking on full pipes.
@@ -7,6 +8,22 @@ enum ProcessRunner {
         var stdout: String
         var stderr: String
         var timedOut: Bool
+    }
+
+    /// Recursively signals direct and indirect children of `pid`, then `pid` itself (prevents orphaned
+    /// grandchildren holding pipes open after shell/npx/uvx termination).
+    static func killTree(pid: pid_t, signal: Int32) {
+        guard pid > 0 else { return }
+        let count = proc_listchildpids(pid, nil, 0)
+        if count > 0 {
+            var pids = [pid_t](repeating: 0, count: Int(count))
+            let bytes = proc_listchildpids(pid, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+            let n = Int(bytes) / MemoryLayout<pid_t>.size
+            for i in 0..<min(n, pids.count) where pids[i] > 0 {
+                killTree(pid: pids[i], signal: signal)
+            }
+        }
+        kill(pid, signal)
     }
 
     /// PATH for GUI-launched apps is minimal; add the usual developer locations.
@@ -32,46 +49,83 @@ enum ProcessRunner {
             let out = Pipe(), err = Pipe()
             p.standardOutput = out
             p.standardError = err
-            if let stdin {
-                let inPipe = Pipe()
-                p.standardInput = inPipe
-                inPipe.fileHandleForWriting.write(Data(stdin.utf8))
-                try? inPipe.fileHandleForWriting.close()
+            var inPipe: Pipe?
+            if stdin != nil {
+                let ip = Pipe()
+                p.standardInput = ip
+                inPipe = ip
             } else {
                 p.standardInput = FileHandle.nullDevice
             }
             let state = State()
             // Drain pipes continuously so a chatty process never blocks on a full buffer.
-            out.fileHandleForReading.readabilityHandler = { h in state.append(out: h.availableData) }
-            err.fileHandleForReading.readabilityHandler = { h in state.append(err: h.availableData) }
+            out.fileHandleForReading.readabilityHandler = { h in
+                let d = h.availableData
+                if d.isEmpty { h.readabilityHandler = nil } else { state.append(out: d) }
+            }
+            err.fileHandleForReading.readabilityHandler = { h in
+                let d = h.availableData
+                if d.isEmpty { h.readabilityHandler = nil } else { state.append(err: d) }
+            }
             p.terminationHandler = { proc in
                 out.fileHandleForReading.readabilityHandler = nil
                 err.fileHandleForReading.readabilityHandler = nil
-                state.append(out: out.fileHandleForReading.readDataToEndOfFile())
-                state.append(err: err.fileHandleForReading.readDataToEndOfFile())
+                // Only drain remaining unread bytes when we didn't time out; on timeout a surviving
+                // grandchild could keep the write end open and block readDataToEndOfFile() forever.
+                if !state.isTimedOut {
+                    if let d = try? out.fileHandleForReading.readToEnd(), !d.isEmpty { state.append(out: d) }
+                    if let d = try? err.fileHandleForReading.readToEnd(), !d.isEmpty { state.append(err: d) }
+                }
+                try? out.fileHandleForReading.close()
+                try? err.fileHandleForReading.close()
                 let (o, e, t) = state.snapshot()
-                cont.resume(returning: Output(status: proc.terminationStatus, stdout: o, stderr: e, timedOut: t))
+                if state.markResumed() {
+                    cont.resume(returning: Output(status: proc.terminationStatus, stdout: o, stderr: e, timedOut: t))
+                }
             }
             do { try p.run() } catch {
-                cont.resume(returning: Output(status: -1, stdout: "", stderr: "\(error)", timedOut: false))
+                out.fileHandleForReading.readabilityHandler = nil
+                err.fileHandleForReading.readabilityHandler = nil
+                try? inPipe?.fileHandleForWriting.close()
+                if state.markResumed() {
+                    cont.resume(returning: Output(status: -1, stdout: "", stderr: "\(error)", timedOut: false))
+                }
                 return
+            }
+            // Write stdin asynchronously *after* p.run() so payloads larger than the pipe buffer never deadlock.
+            if let stdin, let ip = inPipe {
+                let data = Data(stdin.utf8)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    try? ip.fileHandleForWriting.write(contentsOf: data)
+                    try? ip.fileHandleForWriting.close()
+                }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
                 guard p.isRunning else { return }
+                let pid = p.processIdentifier
                 state.markTimedOut()
-                p.terminate()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
+                Self.killTree(pid: pid, signal: SIGTERM)
+                DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) {
+                    if p.isRunning { Self.killTree(pid: pid, signal: SIGKILL) }
+                }
             }
         }
     }
 
     private final class State: @unchecked Sendable {
         private let lock = NSLock()
-        private var out = Data(), err = Data(), timedOut = false
+        private var out = Data(), err = Data(), timedOut = false, resumed = false
         private let cap = 2_000_000
+        var isTimedOut: Bool { lock.withLock { timedOut } }
         func append(out d: Data) { lock.lock(); if out.count < cap { out.append(d) }; lock.unlock() }
         func append(err d: Data) { lock.lock(); if err.count < cap { err.append(d) }; lock.unlock() }
         func markTimedOut() { lock.lock(); timedOut = true; lock.unlock() }
+        func markResumed() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if resumed { return false }
+            resumed = true
+            return true
+        }
         func snapshot() -> (String, String, Bool) {
             lock.lock(); defer { lock.unlock() }
             return (String(decoding: out, as: UTF8.self), String(decoding: err, as: UTF8.self), timedOut)

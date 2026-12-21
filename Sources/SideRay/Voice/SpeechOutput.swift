@@ -129,8 +129,18 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
         }
     }
 
+    private final class TaggedUtterance: AVSpeechUtterance {
+        let gen: Int
+        init(string: String, gen: Int) {
+            self.gen = gen
+            super.init(string: string)
+        }
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+    }
+
     private func speakLocally(_ text: String) {
-        let u = AVSpeechUtterance(string: text)
+        let u = TaggedUtterance(string: text, gen: generation)
         u.voice = voice
         u.rate = min(AVSpeechUtteranceMaximumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * Float(rate))
         u.preUtteranceDelay = 0
@@ -182,6 +192,11 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
                 Metrics.log("tts_error", ["status": status, "body": bodyText])
                 return .failure(.init(L10n.s("HTTP \(status)：\(bodyText.prefix(120))", "HTTP \(status): \(bodyText.prefix(120))")))
             }
+            guard let probe = try? AVAudioPlayer(data: data), probe.prepareToPlay() else {
+                let ct = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? "unknown"
+                Metrics.log("tts_error", ["error": "unplayable audio (\(ct), \(data.count) bytes)"])
+                return .failure(.init(L10n.s("返回的音频格式无法播放（\(ct)）", "Returned audio format cannot be played (\(ct))")))
+            }
             Metrics.log("tts", ["ms": Int(Date().timeIntervalSince(t0) * 1000), "chars": text.count, "bytes": data.count])
             return .success(data)
         } catch {
@@ -198,22 +213,33 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
     }
 
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
-        Task { @MainActor in self.utteranceEnded() }
+        let gen = (u as? TaggedUtterance)?.gen
+        Task { @MainActor in self.utteranceEnded(gen: gen) }
     }
 
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) {
-        Task { @MainActor in self.utteranceEnded() }
+        let gen = (u as? TaggedUtterance)?.gen
+        Task { @MainActor in self.utteranceEnded(gen: gen) }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ p: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in self.utteranceEnded() }
+        let pid = ObjectIdentifier(p)
+        Task { @MainActor in self.playerEnded(pid) }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ p: AVAudioPlayer, error: Error?) {
-        Task { @MainActor in self.utteranceEnded() }
+        let pid = ObjectIdentifier(p)
+        Task { @MainActor in self.playerEnded(pid) }
     }
 
-    private func utteranceEnded() {
+    private func playerEnded(_ pid: ObjectIdentifier) {
+        guard let cur = player, ObjectIdentifier(cur) == pid else { return }
+        player = nil
+        utteranceEnded(gen: generation)
+    }
+
+    private func utteranceEnded(gen: Int?) {
+        if let gen, gen != generation { return }
         guard queued > 0 else { return }
         queued -= 1
         if cloud != nil, playing { playNext() }

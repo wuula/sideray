@@ -16,7 +16,7 @@ CONFIG="${1:-release}"
 IDENTITY="${SIDERAY_SIGN_IDENTITY:-SideRay Dev}"
 APP="${SIDERAY_OUT:-build}/SideRay.app"
 
-swift build -c "$CONFIG" 2>&1 | grep -v "ld: warning: search path" || true
+swift build -c "$CONFIG" 2>&1 | { grep -v "ld: warning: search path" || true; }
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 [[ -x "$BIN_DIR/SideRay" ]] || { echo "build failed: $BIN_DIR/SideRay missing" >&2; exit 1; }
 

@@ -37,7 +37,7 @@ import Testing
         #expect(ev.contains(.toolCall(id: "gemini_call_1", name: "open", inputJSON: #"{"target":"Notes"}"#)))
         let opaque = ev.compactMap { if case .opaqueBlock("gemini", let j) = $0 { j } else { nil } }
         #expect(opaque.count == 1 && opaque[0].contains("SIG=="))
-        #expect(ev.last == .done(usage: LLMUsage(inputTokens: 40, outputTokens: 12, cacheReadTokens: 30), stopReason: "stop"))
+        #expect(ev.last == .done(usage: LLMUsage(inputTokens: 40, outputTokens: 12, cacheReadTokens: 30, reasoningTokens: 5), stopReason: "stop"))
     }
 
     @Test func thoughtSignaturePartIsEchoedInsteadOfRebuilt() throws {

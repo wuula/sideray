@@ -137,7 +137,7 @@ final class InputBar: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSWindo
             return
         }
         if captureHandler == nil { field.placeholderString = defaultPlaceholder }
-        let screen = HUDGeometry.screen()
+        guard let screen = HUDGeometry.screen() else { return }
         top = HUDGeometry.top(of: screen)
         screenMidX = screen.frame.midX
         docked = anchor()

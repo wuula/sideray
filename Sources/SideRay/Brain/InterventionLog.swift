@@ -34,6 +34,7 @@ actor InterventionLog {
         guard sqlite3_open_v2(url.path, &h, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
               let h else { throw Journal.JournalError.open("interventions") }
         db = h
+        sqlite3_busy_timeout(h, 3000)
         let schema = """
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS interventions(

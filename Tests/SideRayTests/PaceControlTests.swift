@@ -12,7 +12,11 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
         #expect(PaceCommand.parse("安静一点") == .quieter)
         #expect(PaceCommand.parse("少说点") == .quieter)
+        #expect(PaceCommand.parse("少说一点") == .quieter)
+        #expect(PaceCommand.parse("别总说话") == .quieter)
+        #expect(PaceCommand.parse("太吵了") == .quieter)
         #expect(PaceCommand.parse("be quieter") == .quieter)
+        #expect(PaceCommand.parse("too chatty") == .quieter)
 
         #expect(PaceCommand.parse("写代码时别闲聊") == .noChatDuringWork)
         #expect(PaceCommand.parse("don't chat while coding") == .noChatDuringWork)
@@ -38,9 +42,9 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         defer { try? FileManager.default.removeItem(at: url) }
 
         var pref = PacePreference()
-        _ = PaceCommand.moreActive.apply(to: &pref, now: t0)
         #expect(pref.offset == -1 && pref.promptHint != nil)
         _ = PaceCommand.moreActive.apply(to: &pref, now: t0)
+        #expect(pref.offset == -2 && pref.promptHint != nil)
         _ = PaceCommand.moreActive.apply(to: &pref, now: t0)
         #expect(pref.offset == -2)   // clamped
         _ = PaceCommand.noChatDuringWork.apply(to: &pref, now: t0)
@@ -50,8 +54,13 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         let loaded = PacePreference.load(from: url)
         #expect(loaded.offset == -2 && loaded.chatDuringWork == false)
 
+        // User can dial it down step by step from the active default.
         _ = PaceCommand.reset.apply(to: &pref, now: t0)
-        #expect(pref.offset == 0 && pref.chatDuringWork == nil && pref.promptHint == nil)
+        #expect(pref.offset == -1 && pref.chatDuringWork == nil && pref.promptHint != nil)
+        _ = PaceCommand.quieter.apply(to: &pref, now: t0)
+        #expect(pref.offset == 0 && pref.promptHint == nil)
+        _ = PaceCommand.quieter.apply(to: &pref, now: t0)
+        #expect(pref.offset == 1 && pref.promptHint != nil)
     }
 }
 
@@ -113,7 +122,7 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
         // Quieter pace tightens it back.
         g.paceOffset = 1
-        #expect(g.requiredValue(now: t0.addingTimeInterval(90)) == 4)
+        #expect(g.requiredValue(now: t0.addingTimeInterval(90)) == 3)
         #expect(g.effectiveMinGap(now: t0.addingTimeInterval(90)) == 240)
     }
 
@@ -137,5 +146,62 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         #expect(active.currentGap(now: t0) == 18 * 60)
         #expect(active.ambientMean(now: t0) == 27)
         #expect(active.evaluate(situation: .init(), lastAnyRemark: nil, workedFor: 45 * 60, now: t0) == .allow)
+    }
+}
+
+@Suite struct SmartWatcherUpgradesTests {
+    @Test func rollingSightsDeduplicateExpireAndFormatIntoPrompt() {
+        var sights: [WatcherPolicy.RecentSight] = []
+        WatcherPolicy.recordSight(&sights, app: "Terminal", seen: "pytest 3 failed", now: t0)
+        // Consecutive identical app+seen refreshes timestamp instead of duplicating.
+        WatcherPolicy.recordSight(&sights, app: "Terminal", seen: "pytest 3 failed", now: t0.addingTimeInterval(60))
+        #expect(sights.count == 1)
+        WatcherPolicy.recordSight(&sights, app: "Xcode", seen: "修改 Parser.swift", now: t0.addingTimeInterval(180))
+        #expect(sights.count == 2)
+
+        let msg = WatcherPolicy.userMessage(trigger: .keyframe, context: "<ctx>", recentSights: sights,
+                                            now: t0.addingTimeInterval(240))
+        #expect(msg.contains("[刚才的观察轨迹]") || msg.contains("[Recent observation trail]"))
+        #expect(msg.contains("Terminal · pytest 3 failed") && msg.contains("Xcode · 修改 Parser.swift"))
+
+        // Entries older than 15 minutes drop out.
+        let active = WatcherPolicy.activeSights(sights, now: t0.addingTimeInterval(1000))
+        #expect(active.count == 1 && active[0].app == "Xcode")
+    }
+
+    @Test func activePaceEnablesTipsAutomaticallyUnlessExplicitlyDisabled() {
+        var w = WatcherConfig()
+        #expect(Watcher.tipsEnabled(w, usage: .fallback, paceOffset: -1))
+        #expect(!Watcher.tipsEnabled(w, usage: .fallback, paceOffset: 0))
+        w.tips = false
+        #expect(!Watcher.tipsEnabled(w, usage: .fallback, paceOffset: -1))
+    }
+
+    @Test @MainActor func smartModelRoutesTipsAndChatOnlyWhenVisionCompatible() {
+        var cfg = SideRayConfig.default
+        // Local openai_chat providers need no API key, making them pure to test.
+        cfg.providers["fast"] = ProviderConfig(type: .openaiChat, baseURL: "http://127.0.0.1:11434/v1",
+                                               model: "fast-vl", supportsVision: true)
+        cfg.providers["smart_vl"] = ProviderConfig(type: .openaiChat, baseURL: "http://127.0.0.1:11434/v1",
+                                                   model: "smart-vl", supportsVision: true)
+        cfg.providers["smart_text"] = ProviderConfig(type: .openaiChat, baseURL: "http://127.0.0.1:11434/v1",
+                                                     model: "smart-text", supportsVision: false)
+        cfg.roles.watcher = RoleConfig(provider: "fast", model: "fast-vl")
+        cfg.roles.chat = RoleConfig(provider: "smart_vl", model: "smart-vl")
+
+        // Tips & chat upgrade to chat model; routine keyframe/error stay on fast watcher.
+        #expect(Watcher.smartModel(for: .tip(.stuck), hasImage: true, config: cfg)?.model == "smart-vl")
+        #expect(Watcher.smartModel(for: .chat(.ambient), hasImage: true, config: cfg)?.model == "smart-vl")
+        #expect(Watcher.smartModel(for: .keyframe, hasImage: true, config: cfg) == nil)
+        #expect(Watcher.smartModel(for: .errorText("err"), hasImage: false, config: cfg) == nil)
+
+        // Text-only chat model is skipped when a screenshot is attached, used when no image is sent.
+        cfg.roles.chat = RoleConfig(provider: "smart_text", model: "smart-text")
+        #expect(Watcher.smartModel(for: .tip(.pause(app: "Xcode")), hasImage: true, config: cfg) == nil)
+        #expect(Watcher.smartModel(for: .chat(.ambient), hasImage: false, config: cfg)?.model == "smart-text")
+    }
+
+    @Test func switchMomentEnabledByDefault() {
+        #expect(CompanionConfig().switchMinutes == 15)
     }
 }

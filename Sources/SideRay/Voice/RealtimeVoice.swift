@@ -15,6 +15,8 @@ final class RealtimeVoice {
     private var eventsTask: Task<Void, Never>?
     private var assistantText = ""
     private var lastSentImageHash: DHash?
+    private var lastError: String?
+    private var generation = 0
     private(set) var isActive = false
 
     nonisolated private static let wire = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: RealtimeCodec.sampleRate,
@@ -24,19 +26,28 @@ final class RealtimeVoice {
 
     func start(session: RealtimeSession, instructions: String) async {
         guard !isActive else { return }
+        isActive = true
+        lastError = nil
+        generation += 1
+        let gen = generation
         do {
             try await SpeechInput.ensureMicPermission()
+            guard gen == generation else { session.close(); return }
             let events = try await session.connect(instructions: instructions)
+            guard gen == generation else { session.close(); return }
             self.session = session
             try startAudio(session: session)
-            isActive = true
             onCaption?(L10n.s("🔴 实时对话中（再按一次结束）", "🔴 Live call active (press again to end)"))
             if let kf = latestImage() { session.sendImage(kf.jpeg); lastSentImageHash = kf.hash }
             eventsTask = Task { [weak self] in
                 for await ev in events { self?.handle(ev) }
-                self?.stop(error: nil)
+                guard let self, self.generation == gen else { return }
+                self.stop(error: self.lastError)
             }
         } catch {
+            guard gen == generation else { session.close(); return }
+            isActive = false
+            self.session = nil
             session.close()
             onEnd?("\(error)")
         }
@@ -44,7 +55,9 @@ final class RealtimeVoice {
 
     func stop(error: String? = nil) {
         guard isActive || session != nil else { return }
+        generation += 1
         isActive = false
+        lastError = nil
         eventsTask?.cancel()
         eventsTask = nil
         engine?.inputNode.removeTap(onBus: 0)
@@ -79,6 +92,7 @@ final class RealtimeVoice {
             assistantText = ""
         case .error(let m):
             Log.app.error("realtime: \(m, privacy: .public)")
+            lastError = m
             onCaption?("⚠︎ " + m)
         case .sessionReady, .speechStopped, .other:
             break
@@ -97,7 +111,12 @@ final class RealtimeVoice {
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: Self.playback)
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            throw error
+        }
         player.play()
         self.engine = engine
         self.player = player

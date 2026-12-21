@@ -70,6 +70,12 @@ final class PermissionsModel: ObservableObject {
         testStatus = nil
         testOK = false
         fetchedModels = []
+        if id == "custom" {
+            providerType = .openaiChat
+            if ProviderPreset.all.contains(where: { $0.baseURL == baseURL }) { baseURL = "" }
+            if ProviderPreset.all.contains(where: { $0.defaultModel == modelID }) { modelID = "" }
+            return
+        }
         guard let p = ProviderPreset.all.first(where: { $0.id == id }) else { return }
         providerType = p.type
         baseURL = p.baseURL
@@ -77,7 +83,12 @@ final class PermissionsModel: ObservableObject {
     }
 
     var currentPreset: ProviderPreset? { ProviderPreset.all.first { $0.id == presetID } }
-    var needsAPIKey: Bool { currentPreset?.needsKey ?? (providerType != .openaiChat) }
+    var needsAPIKey: Bool {
+        if let p = currentPreset { return p.needsKey }
+        // Custom OpenAI-compatible endpoints almost always need a key unless pointing to localhost.
+        let host = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() ?? ""
+        return host != "localhost" && host != "127.0.0.1"
+    }
     var existingKeySet: Bool {
         guard let name = configStore?.config.roles.chat.provider else { return false }
         return KeyStore.hasKey(for: name)
@@ -151,11 +162,14 @@ final class PermissionsModel: ObservableObject {
                     model: r.model,
                     system: L10n.s("你是连接测试脚本。", "You are a connectivity test."),
                     messages: [.user(L10n.s("只回复：收到", "Reply with only: ok"))],
-                    maxTokens: 32, effort: nil, extraBodyJSON: nil)
+                    maxTokens: 256, effort: nil, extraBodyJSON: nil)
                 let t0 = Date()
                 var got = ""
                 for try await ev in r.provider.stream(req) {
                     if case .textDelta(let t) = ev { got += t; if got.count >= 4 { break } }
+                }
+                guard !got.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw LLMError.stream(L10n.s("模型返回了空内容", "Model returned an empty response"))
                 }
                 let ms = Int(Date().timeIntervalSince(t0) * 1000)
                 self?.testOK = true

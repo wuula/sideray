@@ -52,24 +52,24 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
         #expect(CompanionGate.afterRemarkGap < CompanionGate.patienceSeconds)   // a moment right after a remark can wait it out
     }
 
-    @Test func gapBacksOffOnEscOnlyAndResetsOnEngagement() {
+    @Test func gapDoesNotBackOffOnEscAndOnlySlowsOnExplicitPace() {
         var g = gate()   // 30 min
         g.recordSpoken(at: at(10))
         #expect(eval(g, at(10, 29)) == .block("chat gap 30m"))
         #expect(eval(g, at(10, 31)) == .allow)
-        g.record(.ignored, calendar: cal)            // no reply = probably busy, not "go away"
-        #expect(g.currentGap(now: at(10, 31)) == 1800)
-        #expect(eval(g, at(10, 31)) == .allow)
-        g.record(.dismissed, calendar: cal)          // Esc: +2 → 2 h
-        #expect(g.currentGap(now: at(10, 31)) == 2 * 3600)
-        #expect(eval(g, at(11, 59)) == .block("chat gap 120m"))
+        g.record(.ignored, calendar: cal)
         g.record(.dismissed, calendar: cal)
-        #expect(g.currentGap(now: at(10, 31)) == 4 * 3600)            // capped at 3 doublings
+        g.record(.dismissed, calendar: cal)
+        #expect(g.currentGap(now: at(10, 31)) == 1800)              // Esc / ignore never stretches gap
+        #expect(eval(g, at(10, 31)) == .allow)
+        g.paceOffset = 1                                            // explicit "少说点" slows it down
+        #expect(g.currentGap(now: at(10, 31)) == 1800 * 1.6)
+        g.paceOffset = 0
         g.record(.accepted, at: at(10, 30), calendar: cal)
-        #expect(g.currentGap(now: at(10, 31)) == 900)               // back to base, and the reply warms it up
+        #expect(g.currentGap(now: at(10, 31)) == 900)               // reply still warms it up
     }
 
-    @Test func repliesWarmUpThePaceAndEscCoolsItDown() {
+    @Test func repliesWarmUpThePaceAndEscDoesNotCoolItDown() {
         var g = gate()   // 30 min, 6/day
         g.recordSpoken(at: at(10))
         g.record(.accepted, at: at(10, 1), calendar: cal)
@@ -85,9 +85,9 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
         #expect(g.currentGap(now: at(14)) == 1800)                      // warmth fades after a few hours
         #expect(g.dailyBudget(now: at(14), calendar: cal) == 16)        // 6 + 5×2, capped at 3× (18)
         #expect(g.dailyBudget(now: at(10, day: 14), calendar: cal) == 6)
-        g.record(.dismissed, at: at(10, 50), calendar: cal)              // dismissal wipes the warmth
-        #expect(g.currentGap(now: at(10, 51)) == 2 * 3600)
-        #expect(g.dailyBudget(now: at(11), calendar: cal) == 6)
+        g.record(.dismissed, at: at(10, 50), calendar: cal)              // Esc does not wipe warmth or slow pace
+        #expect(g.currentGap(now: at(10, 51)) == 360)
+        #expect(g.dailyBudget(now: at(11), calendar: cal) == 16)
     }
 
     @Test func floorNeverRaisesASmallBase() {
@@ -122,9 +122,9 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
                    rec(at(10), "keyframe", reaction: .dismissed),               // reminders don't count
                    rec(at(10, 30), "chat_break", reaction: .muted, gate: "blocked: x")], calendar: cal)
         #expect(g.spokenAt == [at(9), at(11)])
-        #expect(g.streak == 0)                                              // no reply isn't a rejection
+        #expect(g.streak == 0)
         g.restore([rec(at(12), "chat_back", reaction: .dismissed)], calendar: cal)
-        #expect(g.streak == 2)
+        #expect(g.streak == 0)                                              // Esc does not cause implicit backoff
     }
 }
 
@@ -161,7 +161,10 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 13) -> Date {
         g.record(.accepted, duringWork: true, at: at(12), calendar: cal)
         #expect(g.focusWelcome(now: at(14)) && ev(at(14)) == .allow)       // she can chat mid-work now
         g.record(.dismissed, duringWork: true, at: at(15), calendar: cal)
-        #expect(!g.focusWelcome(now: at(16)))                              // an Esc mid-work puts it back
+        #expect(g.focusWelcome(now: at(16)))                               // Esc does not re-lock work chat; explicit command does
+        g.chatDuringWorkOverride = false
+        #expect(ev(at(16)) == .block("deep work 40m"))
+        g.chatDuringWorkOverride = nil
         #expect(!g.focusWelcome(now: at(10, day: 21)))                     // and it's forgotten after a week anyway
         #expect(CompanionGate.isDuringWork(5 * 60) && !CompanionGate.isDuringWork(4 * 60))
     }

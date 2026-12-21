@@ -31,9 +31,10 @@ final class ConfirmPanel: NSObject, NSWindowDelegate {
 
     private func present(_ summary: String, below: NSRect?) {
         let width: CGFloat = 560, height: CGFloat = 92
-        let screen = HUDGeometry.screen()
-        let top = min(HUDGeometry.top(of: screen), (below?.minY ?? .greatestFiniteMagnitude) - 8)
-        let frame = NSRect(x: screen.frame.midX - width / 2, y: top - height, width: width, height: height)
+        guard let screen = HUDGeometry.screen() else { finish(false); return }
+        let rawTop = min(HUDGeometry.top(of: screen), (below?.minY ?? .greatestFiniteMagnitude) - 8)
+        let y = max(screen.visibleFrame.minY + 12, rawTop - height)
+        let frame = NSRect(x: screen.frame.midX - width / 2, y: y, width: width, height: height)
         let p = KeyPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .statusBar
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]

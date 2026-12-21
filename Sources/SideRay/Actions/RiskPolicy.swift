@@ -23,15 +23,15 @@ enum RiskPolicy {
     // MARK: Shell
 
     private static let highShell: [NSRegularExpression] = [
-        #"(^|[;&|]\s*|\s)(sudo|su)\s"#,
-        #"(^|[;&|]\s*|\s)rm\s"#, #"(^|[;&|]\s*|\s)rmdir\s"#, #"\bunlink\s"#, #"\bshred\b"#,
-        #"(^|[;&|]\s*)mv\s"#,                                     // can overwrite/lose files
-        #"[^>]>\s*[^>&\s]"#,                                      // truncating redirect (not >>, not 2>&1)
+        #"(^|[;&|\n]\s*|\s)(?:/[^\s;&|]+/)?(sudo|su)\s"#,
+        #"(^|[;&|\n]\s*|\s)(?:/[^\s;&|]+/)?rm\s"#, #"(^|[;&|\n]\s*|\s)(?:/[^\s;&|]+/)?rmdir\s"#, #"\bunlink\s"#, #"\bshred\b"#,
+        #"(^|[;&|\n]\s*)(?:/[^\s;&|]+/)?mv\s"#,                                     // can overwrite/lose files
+        #"(^|[^>&])>\s*[^>&\s]"#,                                                    // truncating redirect (incl. leading nullcmd >file; not >>, not 2>&1)
         #"\bdd\s"#, #"\bmkfs"#, #"\bdiskutil\s+(erase|partition|unmount)"#,
         #"\bgit\s+(push|reset\s+--hard|clean\s+-[a-z]*f|checkout\s+--\s|branch\s+-D|rebase|filter-branch|stash\s+(drop|clear))"#,
         #"\bchmod\s+-R\b"#, #"\bchown\s+-R\b"#,
         #"\b(kill|killall|pkill)\b"#, #"\b(shutdown|reboot|halt)\b"#, #"\blaunchctl\s+(unload|remove|bootout)"#,
-        #"\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b"#,
+        #"\b(curl|wget)\b[^|]*\|\s*(?:/[^\s;&|]+/)?(ba|z)?sh\b"#,
         #"\b(npm|pnpm|yarn)\s+publish\b"#, #"\bcargo\s+publish\b"#, #"\btwine\s+upload\b"#,
         #"\bbrew\s+(uninstall|remove)\b"#, #"\bdocker\s+(rm|rmi|system\s+prune|volume\s+rm)\b"#,
         #"\bkubectl\s+(delete|apply|scale)\b"#,
@@ -39,21 +39,23 @@ enum RiskPolicy {
         #"\bdefaults\s+(write|delete)\b"#, #"\bcrontab\s+-r\b"#,
         #"\bosascript\b"#,                                        // nested automation: treat as opaque
         // Inline interpreters, subshells, and dynamic execution (classic prompt-injection bypasses).
-        #"\bpython[0-9.]*\s+(?:[^;&|]*\s)?-[a-z]*c\b"#,
-        #"\b(?:node|deno|bun|ruby|perl|php|lua|swift)\s+(?:[^;&|]*\s)?(?:-e|--eval|--execute)\b"#,
-        #"(^|[;&|]\s*|\s)(?:ba|z|da|fi|k|c)?sh\s+(?:[^;&|]*\s)?-c\b"#,
-        #"\|\s*(?:ba|z|da|fi|k|c)?sh\b"#,
-        #"\|\s*(?:python[0-9.]*|node|ruby|perl|php)\b"#,
-        #"(^|[;&|]\s*|\s)(?:eval|exec|xargs|source)\b"#,
+        #"(?:/[^\s;&|]+/)?\bpython[0-9.]*\s+(?:[^;&|\n]*\s)?-[a-z]*c\b"#,
+        #"(?:/[^\s;&|]+/)?\b(?:node|deno|bun|ruby|perl|php|lua|swift)\s+(?:[^;&|\n]*\s)?(?:-e|--eval|--execute)\b"#,
+        #"(^|[;&|\n]\s*|\s)(?:/[^\s;&|]+/)?(?:ba|z|da|fi|k|c)?sh\s+(?:[^;&|\n]*\s)?-c\b"#,
+        #"\|\s*(?:/[^\s;&|]+/)?(?:ba|z|da|fi|k|c)?sh\b"#,
+        #"\|\s*(?:/[^\s;&|]+/)?(?:python[0-9.]*|node|ruby|perl|php)\b"#,
+        #"(^|[;&|\n]\s*|\s)(?:eval|exec|xargs|source)\b"#,
         // In-place file mutation, credential stores, and outward network writes.
-        #"\bsed\s+(?:[^;&|]*\s)?-i\b"#,
-        #"\bawk\b[^;&|]*\bsystem\s*\("#,
-        #"(^|[;&|]\s*|\s)tee\s"#,
-        #"\bln\s+(?:[^;&|]*\s)?-[a-z]*f"#,
-        #"\bcurl\b[^;&|]*(?:\s(?:-X|--request)\s*(?:POST|PUT|DELETE|PATCH)\b|\s(?:-d|--data|--data-raw|--data-binary|--data-urlencode|-F|--form|-T|--upload-file)\b)"#,
-        #"\bwget\b[^;&|]*(?:--post-data|--post-file|--method)"#,
-        #"(^|[;&|]\s*|\s)(?:ssh|scp|sftp|rsync|nc|ncat|telnet)\s"#,
-        #"(^|[;&|]\s*|\s)(?:security|tccutil|dscl)\s"#,
+        #"\bsed\s+(?:[^;&|\n]*\s)?-i\b"#,
+        #"\bawk\b[^;&|\n]*\bsystem\s*\("#,
+        #"(^|[;&|\n]\s*|\s)(?:/[^\s;&|]+/)?tee\s"#,
+        #"\bln\s+(?:[^;&|\n]*\s)?-[a-z]*f"#,
+        #"\bcurl\b[^;&|\n]*(?:\s(?:-X|--request)\s*(?:POST|PUT|DELETE|PATCH)\b|\s(?:-d|--data|--data-raw|--data-binary|--data-urlencode|-F|--form|-T|--upload-file)\b)"#,
+        #"\bwget\b[^;&|\n]*(?:--post-data|--post-file|--method)"#,
+        #"(^|[;&|\n]\s*|\s)(?:/[^\s;&|]+/)?(?:ssh|scp|sftp|rsync|nc|ncat|telnet)\s"#,
+        #"(^|[;&|\n]\s*|\s)(?:/[^\s;&|]+/)?(?:security|tccutil|dscl)\s"#,
+        // Direct reads of local secret stores (API keys, SSH private keys, cloud creds).
+        #"(?:\.sideray/keys\.json|\.ssh/id_|keychain|\.aws/credentials)"#,
     ].map { try! NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
 
     private static let safeShellCommands: Set<String> = [
@@ -68,22 +70,37 @@ enum RiskPolicy {
         let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"(&|[0-9])?>>?\s*/dev/null"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: "2>&1", with: " ")
-        // Command substitution can hide arbitrary commands from static checks → require confirmation.
-        if cmd.contains("$(") || cmd.contains("`") { return .high }
-        let full = NSRange(cmd.startIndex..., in: cmd)
-        if highShell.contains(where: { $0.firstMatch(in: cmd, range: full) != nil }) { return .high }
+        // Command/process substitution can hide arbitrary commands from static checks → require confirmation.
+        if cmd.contains("$(") || cmd.contains("`") || cmd.contains("<(") || cmd.contains(">(") { return .high }
+        // Check both raw and lightly unescaped/unquoted command so `r\m` or `""rm` can't evade rules.
+        let unescaped = cmd
+            .replacingOccurrences(of: #"\\([A-Za-z0-9_/.-])"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: "\"\"", with: "")
+            .replacingOccurrences(of: "''", with: "")
+        for candidate in [cmd, unescaped] {
+            let full = NSRange(candidate.startIndex..., in: candidate)
+            if highShell.contains(where: { $0.firstMatch(in: candidate, range: full) != nil }) { return .high }
+        }
         if cmd.contains("find") && (cmd.contains("-delete") || cmd.contains("-exec")) { return .high }
-        // Safe only if *every* pipeline/sequence segment is a known read-only command.
-        let segments = cmd.components(separatedBy: CharacterSet(charactersIn: "|;&")).map {
+        // Safe only if *every* pipeline/sequence/line segment is a known read-only command.
+        let segments = cmd.components(separatedBy: CharacterSet(charactersIn: "|;&\n\r")).map {
             $0.trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty }
         // Any remaining redirect writes a file → never "safe" (">>" appends are normal, ">" is caught above as high).
         if cmd.contains(">") { return .normal }
         let allSafe = !segments.isEmpty && segments.allSatisfy { seg in
-            let words = seg.split(separator: " ").map(String.init)
+            let words = seg.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
             guard let first = words.first else { return true }
             if first == "env" { return words.count == 1 }
-            if first == "git", words.count > 1 { return safeGitSubcommands.contains(words[1]) }
+            if first == "sort", words.contains(where: { $0 == "-o" || $0.hasPrefix("--output") }) { return false }
+            if first == "git", words.count > 1 {
+                let sub = words[1]
+                guard safeGitSubcommands.contains(sub) else { return false }
+                if sub == "diff", words.contains(where: { $0.hasPrefix("--output") }) { return false }
+                if sub == "branch", words.dropFirst(2).contains(where: { $0.hasPrefix("-d") || $0.hasPrefix("-D") || $0.hasPrefix("-m") || $0.hasPrefix("-M") || $0.hasPrefix("-c") || $0.hasPrefix("-C") || $0 == "--delete" || $0 == "--move" }) { return false }
+                if sub == "remote", words.count > 2, ["add", "remove", "rm", "rename", "set-url", "prune"].contains(words[2]) { return false }
+                return true
+            }
             return safeShellCommands.contains(first)
         }
         return allSafe ? .safe : .normal
@@ -93,6 +110,7 @@ enum RiskPolicy {
 
     private static let highScript: [NSRegularExpression] = [
         #"\bsend\b"#, #"\bdelete\b"#, #"\bempty\s+(the\s+)?trash\b"#, #"\bdo\s+shell\s+script\b"#,
+        #"\bdoShellScript\b"#, #"\bObjC\.import\b"#,
         #"\bmove\b.+\bto\s+trash\b"#, #"\bshut\s*down\b"#, #"\brestart\b"#, #"\blog\s*out\b"#,
         #"outgoing\s+message"#, #"\.send\(\)"#, #"\bpurchase\b"#, #"\bclose\s+(every|all)\s+window"#,
         #"\bsave\b.+\breplacing\s+yes\b"#,
@@ -118,11 +136,30 @@ enum RiskPolicy {
     }
 
     /// Shortcuts that send, delete, quit or force things.
+    /// Canonicalized via `KeyCombo.parse` so modifier aliases/reordering (`shift+command+delete`) cannot downgrade risk.
     static func shortcut(_ keys: String) -> Risk {
         let k = keys.lowercased().replacingOccurrences(of: " ", with: "")
-        let high = ["cmd+delete", "cmd+backspace", "cmd+shift+delete", "cmd+option+escape", "cmd+option+esc",
-                    "cmd+return", "cmd+enter", "cmd+shift+d", "ctrl+cmd+q"]
-        return high.contains(k) ? .high : .normal
+        let highStrings = ["cmd+delete", "cmd+backspace", "cmd+shift+delete", "cmd+option+escape", "cmd+option+esc",
+                           "cmd+return", "cmd+enter", "cmd+shift+d", "ctrl+cmd+q"]
+        if highStrings.contains(k) { return .high }
+        guard let parsed = KeyCombo.parse(keys) else { return .normal }
+        let highCombos = highStrings.compactMap(KeyCombo.parse)
+        return highCombos.contains(parsed) ? .high : .normal
+    }
+
+    /// `open` target risk: http(s) URLs and plain app names are safe; non-http(s) URL schemes and
+    /// executable/script/installer files require explicit confirmation.
+    static func openTarget(_ raw: String) -> Risk {
+        let target = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: target), let scheme = url.scheme?.lowercased(), scheme.count > 1 {
+            if scheme == "http" || scheme == "https" { return .safe }
+            return .high
+        }
+        let path = NSString(string: target).expandingTildeInPath
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        let dangerousExts: Set<String> = ["command", "pkg", "mpkg", "sh", "zsh", "bash", "workflow", "scpt", "applescript", "dmg", "action", "terminal"]
+        if dangerousExts.contains(ext) { return .high }
+        return .safe
     }
 
     static func typing(_ text: String) -> Risk {

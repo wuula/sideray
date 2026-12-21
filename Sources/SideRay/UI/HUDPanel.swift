@@ -8,10 +8,10 @@ enum HUDGeometry {
     /// README demo: pin her panels to one screen instead of following the pointer.
     static var pinnedScreen: NSScreen?
 
-    static func screen() -> NSScreen {
+    static func screen() -> NSScreen? {
         if let s = pinnedScreen { return s }
         let p = NSEvent.mouseLocation
-        return NSScreen.screens.first { NSMouseInRect(p, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+        return NSScreen.screens.first { NSMouseInRect(p, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens.first
     }
 
     /// Top edge (AppKit coordinates) for a HUD on `screen`.
@@ -250,7 +250,7 @@ final class CaptionPanel {
             background.maskImage = BubbleGeometry.mask(size: frame.size, radius: radius, tailOnLeft: p.tailOnLeft,
                                                        tailY: tail ? p.tailY : nil)
         } else {
-            let screen = HUDGeometry.screen()
+            guard let screen = HUDGeometry.screen() else { return }
             frame = NSRect(x: screen.frame.midX - width / 2, y: HUDGeometry.top(of: screen) - h, width: width, height: h)
             placement = nil
             background.maskImage = nil

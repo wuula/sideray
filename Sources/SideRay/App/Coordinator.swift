@@ -39,6 +39,7 @@ final class Coordinator {
     private let realtime = RealtimeVoice()
     private var pendingDebrief: (text: String, at: Date)?
     private var debriefRunning = false
+    private var reviewRunning = false
     private var countdownCancelled = false
     private var countingDown = false
     static let engagementWindow: TimeInterval = 45
@@ -77,7 +78,10 @@ final class Coordinator {
 
         speechOut.onIdle = { [weak self] in
             guard let self, self.voiceReplyDone else { return }
-            if self.avatar.mood == .speaking, self.thread.pending == nil { self.avatar.mood = .idle }
+            if (self.avatar.mood == .speaking || self.avatar.mood == .thinking || self.avatar.mood == .sharing),
+               self.thread.pending == nil, !self.conversation.isBusy {
+                self.avatar.mood = .idle
+            }
             if self.caption.isVisible {
                 self.caption.scheduleHide(after: self.configStore.config.ui.captionLingerSeconds)
             }
@@ -157,7 +161,9 @@ final class Coordinator {
         }
         speechOut.stop()
         speechIn.cancel()
+        confirmPanel.cancel()
         conversation.cancel()
+        resetInFlight()
         let ctx = perception.context.current
         let privacy = perception.privacy   // includes sites learned to be private
         let context = Prompting.contextBlock(ctx, journal: [], privacy: privacy, hasImage: !privacy.isBlocked)
@@ -229,6 +235,7 @@ final class Coordinator {
     }
 
     /// Hide dialog bubbles on Esc or clicking elsewhere — never interrupts speech.
+    /// Pressing Esc on an active proactive remark also teaches the gates to back off on similar remarks.
     func dismissDialogs(fromClick: Bool) {
         if !fromClick {
             if countingDown { countdownCancelled = true; return }
@@ -247,6 +254,9 @@ final class Coordinator {
         }
         let hadImage = imageBubble.isVisible
         guard caption.isVisible || hadImage else { return }
+        if !fromClick, let a = activeRemark, !a.reacted, Date().timeIntervalSince(a.shownAt) < 120 {
+            react(.dismissed)
+        }
         captionDismissed = true
         imageBubble.hide()
         caption.hide()
@@ -270,6 +280,7 @@ final class Coordinator {
             caption.hide()
         }
         let viewingText = inputBar.isVisible || isChatWindowVisible()
+        confirmPanel.cancel()
         if !viewingText && conversation.isBusy {
             conversation.cancel()
             resetInFlight()
@@ -282,9 +293,13 @@ final class Coordinator {
 
     // MARK: Proactive remarks
 
-    /// Unified Friend-Mode share delivery: always pops up & speaks the one-line summary + clickable detail card
-    /// (unless the user explicitly paused SideRay, which stops `ShareCenter` from delivering).
+    /// Unified Friend-Mode share delivery: pops up & speaks the one-line summary + clickable detail card
+    /// (respecting busy/meeting/night guards — silently drops to the chat inbox when busy, caption-only during meetings/night).
     func presentShare(_ item: ShareItem, onOpen: @escaping () -> Void) {
+        if isUserBusy || caption.isVisible {
+            thread.add(.her, .share, text: item.line, kind: .card, card: item, notify: true)
+            return
+        }
         captionDismissed = false
         speechMutedForReply = false
         activeRemark = ActiveRemark(
@@ -301,7 +316,10 @@ final class Coordinator {
             onOpen()
         }
         thread.add(.her, .share, text: item.line, kind: .card, card: item, notify: false)
-        if !configStore.config.ui.speakRemarks {
+        let quietVoice = !configStore.config.ui.speakRemarks
+            || MeetingDetector.inMeeting(perception.context.current)
+            || perception.usage.isNight(Date())
+        if quietVoice {
             caption.scheduleHide(after: configStore.config.ui.captionLingerSeconds + 4)
         } else {
             voiceReplyDone = true
@@ -475,8 +493,11 @@ final class Coordinator {
     // MARK: Review (复盘)
 
     func runReview() {
+        guard !reviewRunning else { return }
+        reviewRunning = true
         caption.show(L10n.s("🧾 复盘中…", "🧾 Reviewing…"))
         Task {
+            defer { reviewRunning = false }
             let result = await Review.run(configStore: configStore, log: watcher?.log)
             caption.hide()
             switch result {
@@ -567,6 +588,7 @@ final class Coordinator {
     func cancelGeneration() {
         replyID += 1
         let partial = thread.pending?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        confirmPanel.cancel()
         conversation.cancel()
         speechOut.stop()
         voiceReplyDone = true
@@ -722,7 +744,8 @@ final class Coordinator {
         }
         if a.reacted {
             // Already counted (e.g. as accepted because they started talking) → upgrade to muted.
-            watcher?.recordReaction(logID: a.remark.logID, topic: a.remark.decision.topic, .muted, chat: a.remark.isChat)
+            watcher?.recordReaction(logID: a.remark.logID, topic: a.remark.decision.topic, .muted,
+                                    chat: a.remark.isChat, tip: a.remark.isTip)
         } else {
             react(.muted)
         }
@@ -737,6 +760,7 @@ final class Coordinator {
         captionDismissed = false
         speechMutedForReply = false
         speechOut.stop()
+        confirmPanel.cancel()
         conversation.cancel()
         resetInFlight()
         avatar.mood = .listening
@@ -745,6 +769,7 @@ final class Coordinator {
             do {
                 try await speechIn.start(locale: configStore.config.voice.resolvedLocale)
             } catch {
+                if self.avatar.mood == .listening { self.avatar.mood = .idle }
                 caption.show("⚠︎ \(error)")
                 caption.scheduleHide(after: 3)
             }
@@ -762,7 +787,7 @@ final class Coordinator {
                 caption.flash(reply, duration: 2.5)
                 return
             }
-            if Review.isMuteCommand(text) { muteLastRemark(); return }
+            if Review.isMuteCommand(text) { avatar.mood = .idle; muteLastRemark(); return }
             noteEngagement()
             askVoice(text, mode: .voice)
         }

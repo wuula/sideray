@@ -57,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.coordinator.present(r)
             if let img = r.image { self?.shares.addChatImage(line: r.decision.line, image: img) }
         }
+        shares.paceOffset = watcher.pace.offset
+        watcher.onPaceChange = { [weak self] p in self?.shares.paceOffset = p.offset }
         perception.onContext = { [weak self] ctx in
             self?.watcher.noteContext(ctx)
             self?.coordinator.maybeAskDailyGoal()

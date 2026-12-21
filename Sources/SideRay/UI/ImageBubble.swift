@@ -147,7 +147,7 @@ final class ImageBubble {
 
     private static func frame(_ size: NSSize, beside: (bubble: BubbleGeometry.Placement, area: NSRect)?) -> NSRect {
         if let beside { return BubbleGeometry.stack(size, under: beside.bubble, area: beside.area) }
-        let screen = HUDGeometry.screen()
+        guard let screen = HUDGeometry.screen() else { return NSRect(origin: .zero, size: size) }
         let top = HUDGeometry.top(of: screen) - Self.captionHeight - 8
         return NSRect(x: screen.frame.midX - size.width / 2, y: top - size.height, width: size.width, height: size.height)
     }

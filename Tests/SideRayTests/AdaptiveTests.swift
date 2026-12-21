@@ -19,17 +19,17 @@ private func at(_ day: Int, _ h: Int, _ m: Int = 0, month: Int = 12, year: Int =
     typealias S = InterruptGate.Situation
     let t0 = at(15, 14)
 
-    @Test func escOnErrorsQuietsErrorsOnly() {
+    @Test func escNeverQuietsChannelsOnlyExplicitPaceDoes() {
         var g = InterruptGate(config: InterruptConfig())          // starts at medium
         g.record(.dismissed, topic: "a", channel: .error, at: t0)
-        #expect(g.channelShift(.error, now: t0) == 0)             // one Esc only touches its topic
         g.record(.dismissed, topic: "a2", channel: .error, at: t0)
+        g.record(.dismissed, topic: "a3", channel: .error, at: t0)
+        #expect(g.channelShift(.error, now: t0) == 0)
+        #expect(g.effectiveMinUrgency(topic: "z", channel: .error, now: t0) == .medium)
+        #expect(g.evaluate(urgency: .medium, topic: "z", channel: .error, situation: S(), now: t0) == .allow)
+        g.paceOffset = 1
         #expect(g.effectiveMinUrgency(topic: "z", channel: .error, now: t0) == .high)
-        #expect(g.effectiveMinUrgency(topic: "z", channel: .screen, now: t0) == .medium)
         #expect(g.evaluate(urgency: .medium, topic: "z", channel: .error, situation: S(), now: t0) == .block("urgency medium < high"))
-        #expect(g.evaluate(urgency: .medium, topic: "z", channel: .screen, situation: S(), now: t0) == .allow)
-        g.record(.accepted, topic: "b", channel: .error, at: t0.addingTimeInterval(60))    // earns the level back
-        #expect(g.channelShift(.error, now: t0.addingTimeInterval(120)) == 0)
     }
 
     @Test func repliesMakeHerMoreForthcoming() {
@@ -43,21 +43,16 @@ private func at(_ day: Int, _ h: Int, _ m: Int = 0, month: Int = 12, year: Int =
         #expect(g.channelShift(.screen, now: t0.addingTimeInterval(3 * 86400)) == 0)        // forgotten after two days
     }
 
-    @Test func pushedAwayRaisesCooldownAndCap() {
+    @Test func explicitQuieterPaceRaisesCooldownAndLowersCap() {
         var g = InterruptGate(config: InterruptConfig())
         g.record(.dismissed, topic: "a", at: t0)
         g.record(.muted, topic: "b", at: t0)
+        #expect(g.channelShift(.screen, now: t0) == 0)            // dismissals/mutes don't stretch global cooldown
+        g.paceOffset = 1
         #expect(g.channelShift(.screen, now: t0) == 1)
-        g.record(.dismissed, topic: "c", at: t0)
-        g.record(.dismissed, topic: "d", at: t0)
-        g.record(.dismissed, topic: "e", at: t0)
-        #expect(g.channelShift(.screen, now: t0) == 2)            // capped
+        g.paceOffset = 2
+        #expect(g.channelShift(.screen, now: t0) == 2)
         #expect(g.cooldownSeconds(now: t0) == 1200 && g.hourlyCap(now: t0) == 1)
-        var fixed = InterruptConfig()
-        fixed.adaptiveThreshold = false
-        var f = InterruptGate(config: fixed)
-        f.record(.dismissed, topic: "a", at: t0)
-        #expect(f.channelShift(.screen, now: t0) == 0 && f.effectiveMinUrgency(topic: "a", now: t0) == .medium)
     }
 
     @Test func smallTalkReactionsDontMoveReminders() {
@@ -123,10 +118,10 @@ private func at(_ day: Int, _ h: Int, _ m: Int = 0, month: Int = 12, year: Int =
 }
 
 @Suite struct MorningQuestionTests {
-    @Test func stopsAskingSomeoneWhoNeverAnswers() {
+    @Test func keepsAskingDailyEvenWhenUnanswered() {
         #expect(DailyGoal.shouldAsk(now: at(15, 9), lastAskedDay: "2026-12-14", goalWrittenToday: false, unanswered: 2, calendar: cal))
-        #expect(!DailyGoal.shouldAsk(now: at(15, 9), lastAskedDay: "2026-12-14", goalWrittenToday: false, unanswered: 3, calendar: cal))
-        #expect(DailyGoal.shouldAsk(now: at(21, 9), lastAskedDay: "2026-12-14", goalWrittenToday: false, unanswered: 5, calendar: cal))  // a week later
+        #expect(DailyGoal.shouldAsk(now: at(15, 9), lastAskedDay: "2026-12-14", goalWrittenToday: false, unanswered: 5, calendar: cal))
+        #expect(!DailyGoal.shouldAsk(now: at(15, 9), lastAskedDay: "2026-12-15", goalWrittenToday: false, unanswered: 0, calendar: cal))
     }
 
     @Test func streakCountsEachQuestionOnce() {
@@ -151,17 +146,17 @@ private func at(_ day: Int, _ h: Int, _ m: Int = 0, month: Int = 12, year: Int =
 }
 
 @Suite struct PictureBudgetTests {
-    @Test func followsReactions() {
+    @Test func followsPositiveEngagementWithoutCuttingOnEsc() {
         var b = ChatImageBudget()
         let now = at(15, 14)
         #expect(b.limit(perDay: 3, now: now) == 3)
         b.record(.accepted, at: now); b.record(.accepted, at: now); b.record(.accepted, at: now); b.record(.accepted, at: now)
         #expect(b.limit(perDay: 3, now: now) == 6)                                         // capped at twice the start
         b.record(.dismissed, at: now); b.record(.dismissed, at: now); b.record(.dismissed, at: now)
-        #expect(b.limit(perDay: 3, now: now) == 1)
+        #expect(b.limit(perDay: 3, now: now) == 6)                                         // Esc never cuts the budget
         b.record(.ignored, at: now)
-        #expect(b.limit(perDay: 3, now: now) == 1)                                         // silence isn't a no
-        #expect(b.limit(perDay: 3, now: now.addingTimeInterval(4 * 86400)) == 3)           // forgotten after three days
+        #expect(b.limit(perDay: 3, now: now) == 6)
+        #expect(b.limit(perDay: 3, now: now.addingTimeInterval(4 * 86400)) == 3)           // positive boost fades after three days
     }
 }
 

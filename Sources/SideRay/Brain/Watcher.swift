@@ -99,6 +99,32 @@ enum WatcherPolicy {
         var hasImage = false
     }
 
+    /// One recent on-screen observation (`seen`), giving the watcher short-term continuity across frames.
+    struct RecentSight: Sendable, Equatable {
+        var at: Date
+        var app: String
+        var seen: String
+    }
+
+    static let maxRecentSights = 6
+    static let sightWindow: TimeInterval = 900
+
+    static func recordSight(_ list: inout [RecentSight], app: String, seen: String, now: Date = Date()) {
+        let text = seen.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        list.removeAll { now.timeIntervalSince($0.at) >= sightWindow }
+        if let last = list.last, last.app == app, last.seen == text {
+            list[list.count - 1].at = now
+            return
+        }
+        list.append(RecentSight(at: now, app: app, seen: text))
+        if list.count > maxRecentSights { list.removeFirst(list.count - maxRecentSights) }
+    }
+
+    static func activeSights(_ list: [RecentSight], now: Date = Date()) -> [RecentSight] {
+        list.filter { now.timeIntervalSince($0.at) < sightWindow }
+    }
+
     static let maxListedRemarks = 10
     /// How long after a remark the watcher still asks whether the user acted on it.
     static let handledWindow: TimeInterval = 600
@@ -143,8 +169,17 @@ enum WatcherPolicy {
     }
 
     static func userMessage(trigger: WatchTrigger, context: String, recentRemarks: [RecentRemark] = [],
-                            pending: RecentRemark? = nil, pastChats: [RecentRemark] = [], now: Date = Date()) -> String {
+                            pending: RecentRemark? = nil, pastChats: [RecentRemark] = [],
+                            recentSights: [RecentSight] = [], now: Date = Date()) -> String {
         var s = context + "\n\n" + L10n.s("[触发原因] ", "[Trigger] ") + trigger.describe
+        if !recentSights.isEmpty {
+            s += L10n.s("\n\n[刚才的观察轨迹]（帮助你把握用户这十几分钟在做连贯的什么，注意状态变化和反复卡住）\n",
+                        "\n\n[Recent observation trail] (continuity over the last ~15 min — watch for state changes or repeated loops)\n")
+            s += recentSights.map {
+                let appPart = $0.app.isEmpty ? "" : "\($0.app) · "
+                return "\(ago($0.at, now: now)) · \(appPart)\($0.seen)"
+            }.joined(separator: "\n")
+        }
         if !pastChats.isEmpty {
             s += L10n.s("\n\n[前几天的闲聊]（多久前 · 用户反应；可以接着聊，但别重复）\n",
                         "\n\n[Past small talk] (how long ago · user reaction; ok to follow up, don't repeat)\n")
@@ -228,6 +263,7 @@ final class Watcher {
     }
 
     var onRemark: ((Remark) -> Void)?
+    var onPaceChange: ((PacePreference) -> Void)?
     var situation: () -> InterruptGate.Situation = { .init() }
     /// Extra read-only context (MCP resources such as today's calendar).
     var externalContext: () async -> String? = { nil }
@@ -283,6 +319,7 @@ final class Watcher {
     private var lastTail: [String: String] = [:]
     private var lastPreSendChecked = ""
     private var recentRemarks: [WatcherPolicy.RecentRemark] = []
+    private var recentSights: [WatcherPolicy.RecentSight] = []
 
     init(configStore: ConfigStore, perception: PerceptionHub, activity: ActivityMonitor) {
         self.configStore = configStore
@@ -327,6 +364,7 @@ final class Watcher {
             companion.clearBackoff()
         }
         applyPace()
+        onPaceChange?(pace)
         restartAmbient(force: true)
         Metrics.log("pace_command", ["offset": pace.offset, "chatDuringWork": pace.chatDuringWork.map { $0 ? "allow" : "block" } ?? "auto"])
         return reply
@@ -338,6 +376,7 @@ final class Watcher {
             settleWork?.cancel(); preSendWork?.cancel(); chatWork?.cancel(); switchWork?.cancel(); pauseWork?.cancel()
             deferredWork?.cancel(); deferredWork = nil; deferredRemark = nil
             chatDeadline = nil
+            recentSights.removeAll()
             if let live { Task { await live.close() } }   // paused = nothing leaves the machine
         }
     }
@@ -390,10 +429,11 @@ final class Watcher {
             let key = ctx.bundleID + "|" + (ctx.windowTitle ?? "")
             let old = lastTail[key] ?? ""
             let added = ErrorRadar.appended(old: old, new: tail)
+            if lastTail.count >= 64 && lastTail[key] == nil { lastTail.removeAll(keepingCapacity: true) }
             lastTail[key] = tail
             let snippet = ErrorRadar.detect(added, before: old)
             if Self.debugRadar {
-                Metrics.log("radar", ["title": ctx.windowTitle ?? "", "old": old.count, "new": tail.count,
+                Metrics.log("radar", ["app": ctx.bundleID, "old": old.count, "new": tail.count,
                                       "added": added.count, "hit": snippet != nil])
             }
             if let snippet { fire(.errorText(snippet)) }
@@ -419,8 +459,10 @@ final class Watcher {
     func noteKeyframe() {
         noteActivity(perception.context.current)
         notePause(perception.context.current)
-        // Live on: push the frame into the session first, so the decision turn sees it.
-        if let live, !paused, configStore.config.watcher.enabled, !perception.privacy.isBlocked,
+        // Live on: push the frame into the session first, so the decision turn sees it (respecting daily budget cap).
+        let cfg = configStore.config.watcher
+        if let live, !paused, cfg.enabled, !perception.privacy.isBlocked,
+           UsageTracker.shared.budgetBlock(maxDailyCalls: cfg.maxDailyCalls, maxDailyTokens: cfg.maxDailyTokens) == nil,
            let kf = perception.latestKeyframe {
             let system = Persona.system() + "\n\n" + Persona.watcherInstructions()
             Task {
@@ -462,16 +504,10 @@ final class Watcher {
         let cfg = configStore.config
         let ctx = perception.context.current
         let sit = situation()
-        if let budgetWhy = UsageTracker.shared.budgetBlock(maxDailyCalls: cfg.watcher.maxDailyCalls,
-                                                           maxDailyTokens: cfg.watcher.maxDailyTokens) {
-            budgetPausedReason = budgetWhy
-            Metrics.log("watcher_skip", ["trigger": trigger.name, "reason": "budget: \(budgetWhy)"])
-            recordObservation(trigger: trigger.name, app: ctx.appName, outcome: .skipped, summary: budgetWhy)
-            return
-        }
-        budgetPausedReason = nil
+        let isPrivate = perception.privacy.isBlocked
+        let safeApp = isPrivate ? "[private]" : ctx.appName
         let skip = WatcherPolicy.shouldCall(
-            trigger, enabled: cfg.watcher.enabled, paused: paused, privacyBlocked: perception.privacy.isBlocked,
+            trigger, enabled: cfg.watcher.enabled, paused: paused, privacyBlocked: isPrivate,
             idleSeconds: ActivityMonitor.idleSeconds(), idleStop: cfg.watcher.idleStopSeconds, inFlight: inFlight,
             sinceLastCall: Date().timeIntervalSince(lastCallAt),
             minInterval: cfg.watcher.minCallIntervalSeconds,
@@ -501,10 +537,18 @@ final class Watcher {
                 Metrics.log("watcher_skip", ["trigger": trigger.name, "reason": why])
             }
             if skip != "min interval" && skip != "in flight" && skip != "disabled" {
-                recordObservation(trigger: trigger.name, app: ctx.appName, outcome: .skipped, summary: why)
+                recordObservation(trigger: trigger.name, app: safeApp, outcome: .skipped, summary: why)
             }
             return
         }
+        if let budgetWhy = UsageTracker.shared.budgetBlock(maxDailyCalls: cfg.watcher.maxDailyCalls,
+                                                           maxDailyTokens: cfg.watcher.maxDailyTokens) {
+            budgetPausedReason = budgetWhy
+            Metrics.log("watcher_skip", ["trigger": trigger.name, "reason": "budget: \(budgetWhy)"])
+            recordObservation(trigger: trigger.name, app: safeApp, outcome: .skipped, summary: budgetWhy)
+            return
+        }
+        budgetPausedReason = nil
         if trigger.isChat { chatDeadline = nil }
         inFlight = true
         lastCallAt = Date()
@@ -526,15 +570,19 @@ final class Watcher {
         if let ext = await externalContext() {
             context += L10n.s("\n\n<外部信息（只读）>\n\(ext)\n</外部信息>", "\n\n<external_context read_only=\"true\">\n\(ext)\n</external_context>")
         }
-        if trigger.isChat || trigger.isTip {   // memory (tech stack, habits) and today's arc help tips too
-            if let memory = memoryContext(CompanionContext.memoryQuery(ctx, journal: journal), CompanionContext.memoryFacts) {
-                context += "\n\n" + memory
-            }
+        // All channels get user memory + recent chat thread so routine watching isn't amnesic.
+        // Small talk and tips get the broader memory slice + today's arc.
+        let memoryLimit = (trigger.isChat || trigger.isTip) ? CompanionContext.memoryFacts : cfg.memory.factsInPrompt
+        if memoryLimit > 0,
+           let memory = memoryContext(CompanionContext.memoryQuery(ctx, journal: journal), memoryLimit) {
+            context += "\n\n" + memory
+        }
+        if let thread = threadContext() { context += "\n\n" + thread }
+        if trigger.isChat || trigger.isTip {
             if !perception.privacy.isBlocked,
                let today = CompanionContext.today(await CompanionContext.todayEntries(perception.journal)) {
                 context += "\n\n" + today
             }
-            if trigger.isChat, let thread = threadContext() { context += "\n\n" + thread }
             if trigger.isChat, let days = CompanionContext.calendar(Date()) { context += "\n\n" + days }
         }
         let isChat = trigger.isChat
@@ -544,8 +592,9 @@ final class Watcher {
         let listed = WatcherPolicy.listed(recentRemarks, window: sameThing)
         let pending = isChat || isTip ? nil : WatcherPolicy.pending(recentRemarks)
         let pastChats = isChat ? await pastChats(excluding: listed) : []
+        let sights = perception.privacy.isBlocked ? [] : WatcherPolicy.activeSights(recentSights)
         let user = WatcherPolicy.userMessage(trigger: trigger, context: context, recentRemarks: listed, pending: pending,
-                                             pastChats: pastChats)
+                                             pastChats: pastChats, recentSights: sights)
         let images = ChatImages.ability(cfg)
         let picturesLeft = imageBudget.allows(perDay: cfg.watcher.companion.imagesPerDay)
         var system = Persona.system() + "\n\n"
@@ -570,6 +619,16 @@ final class Watcher {
             }
         }
         do {
+            // Low-frequency, high-judgment moments (tips & small talk) prefer the stronger chat model when available
+            // and vision-compatible, falling back cleanly to the fast watcher model on timeout or failure.
+            if decision == nil, let smart = Self.smartModel(for: trigger, hasImage: image != nil, config: cfg) {
+                if let smartDecision = await Self.ask(within: cfg.watcher.deepLookTimeoutSeconds, smart,
+                                                      system: system, user: user, image: image,
+                                                      maxTokens: max(cfg.watcher.maxTokens, 2048), schema: schema) {
+                    model = smart.model
+                    decision = smartDecision
+                }
+            }
             if decision == nil {
                 let r = try ProviderFactory.resolve(.watcher, config: cfg)
                 model = r.model
@@ -580,7 +639,7 @@ final class Watcher {
                let deep = Self.deepLookModel(cfg) {
                 model += " → " + deep.model
                 decision = await Self.ask(within: cfg.watcher.deepLookTimeoutSeconds, deep, system: system, user: user,
-                                          image: image, maxTokens: 4096) ?? d
+                                          image: image, maxTokens: 4096, schema: schema) ?? d
             }
         } catch {
             Log.app.error("watcher call failed: \(String(describing: error), privacy: .public)")
@@ -594,6 +653,10 @@ final class Watcher {
         guard let d = decision else {
             Metrics.log("watcher_unparsable", ["trigger": trigger.name, "ms": latency])
             return
+        }
+
+        if !perception.privacy.isBlocked, !d.seen.isEmpty {
+            WatcherPolicy.recordSight(&recentSights, app: ctx.appName, seen: d.seen)
         }
 
         // Implicit feedback: the screen shows the user acted on the previous remark → count it as accepted.
@@ -661,7 +724,10 @@ final class Watcher {
         recordObservation(trigger: trigger.name, app: ctx.appName, outcome: obsOutcome,
                           summary: obsSummary, detail: obsDetail, latencyMs: totalMs)
 
-        guard d.speak, !paused, !perception.privacy.isBlocked else { return }
+        guard d.speak, !paused, !perception.privacy.isBlocked else {
+            if let f = picture?.file { try? FileManager.default.removeItem(at: f) }
+            return
+        }
         if gateResult == "allowed" {
             deliver(Remark(decision: d, logID: id, isChat: isChat, isTip: isTip, image: picture, delivery: .normal),
                     channel: channel, duringWork: duringWork)
@@ -671,6 +737,8 @@ final class Watcher {
         } else if fallbackAction == .quietInbox {
             deliver(Remark(decision: d, logID: id, isChat: isChat, isTip: isTip, image: picture, delivery: .inbox),
                     channel: channel, duringWork: duringWork)
+        } else if let f = picture?.file {
+            try? FileManager.default.removeItem(at: f)
         }
     }
 
@@ -758,7 +826,12 @@ final class Watcher {
                 FileHandle.standardError.write(Data("EARLY decided_ms=\(ms(decidedAt)) end_ms=\(ms(Date()))\n".utf8))
             }
         }
-        let stream = UsageContext.$kind.withValue(.watcher) { r.provider.stream(req) }
+        // Estimate input tokens (text ~3 chars/token + ~1200 vision tokens per screenshot) so early-exit
+        // still charges a realistic token count against UsageTracker & maxDailyTokens.
+        let estIn = max(1, (system.count + user.count) / 3) + (image != nil ? 1200 : 0)
+        let stream = UsageContext.$kind.withValue(.watcher) {
+            UsageContext.$estimatedInputTokens.withValue(estIn) { r.provider.stream(req) }
+        }
         for try await ev in stream {
             guard case .textDelta(let t) = ev else { continue }
             let state = parser.feed(t)
@@ -785,11 +858,20 @@ final class Watcher {
         return deep
     }
 
+    /// Stronger model for low-frequency, judgment-heavy moments (tips & small talk), when `roles.chat`
+    /// differs from `roles.watcher` and supports vision whenever an image is attached.
+    static func smartModel(for trigger: WatchTrigger, hasImage: Bool, config cfg: SideRayConfig) -> ProviderFactory.Resolved? {
+        guard trigger.isChat || trigger.isTip, let deep = deepLookModel(cfg) else { return nil }
+        let visionOK = deep.config.supportsVision ?? (deep.config.type != .openaiChat)
+        if hasImage && !visionOK { return nil }
+        return deep
+    }
+
     /// `ask` with a deadline; nil on timeout, error, or an unparsable answer.
     static func ask(within seconds: Double, _ r: ProviderFactory.Resolved, system: String, user: String,
-                    image: Data?, maxTokens: Int) async -> WatcherDecision? {
+                    image: Data?, maxTokens: Int, schema: String = WatcherDecision.schemaJSON) async -> WatcherDecision? {
         await withTaskGroup(of: WatcherDecision?.self) { group in
-            group.addTask { try? await ask(r, system: system, user: user, image: image, maxTokens: maxTokens) }
+            group.addTask { try? await ask(r, system: system, user: user, image: image, maxTokens: maxTokens, schema: schema) }
             group.addTask { try? await Task.sleep(for: .seconds(max(1, seconds))); return nil }
             let first = await group.next() ?? nil
             group.cancelAll()
@@ -828,11 +910,15 @@ final class Watcher {
 
     private var tipsOn: Bool {
         let cfg = configStore.config.watcher
-        return cfg.enabled && Self.tipsEnabled(cfg, usage: perception.usage) && !paused && !perception.privacy.isBlocked
+        return cfg.enabled && Self.tipsEnabled(cfg, usage: perception.usage, paceOffset: pace.offset)
+            && !paused && !perception.privacy.isBlocked
     }
 
-    /// The user's explicit choice, else on for people who write code (seen in the last week's timeline).
-    nonisolated static func tipsEnabled(_ cfg: WatcherConfig, usage: UsageProfile) -> Bool { cfg.tips ?? usage.isDeveloper }
+    /// The user's explicit choice, else on for people who write code (seen in the last week's timeline)
+    /// or when the user is in active proactive pace (`paceOffset < 0`).
+    nonisolated static func tipsEnabled(_ cfg: WatcherConfig, usage: UsageProfile, paceOffset: Int = 0) -> Bool {
+        cfg.tips ?? (usage.isDeveloper || paceOffset < 0)
+    }
 
     /// Small talk's gate with what only the app knows: the current work stretch and whether it's late for this user.
     private func companionVerdict(_ sit: InterruptGate.Situation) -> InterruptGate.Verdict {

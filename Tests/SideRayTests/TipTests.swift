@@ -13,34 +13,36 @@ private func at(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60)
         #expect(g.evaluate(value: 3, topic: "x", situation: .init(), lastAnyRemark: nil, now: t0) == .allow)
     }
 
-    @Test func barRisesAfterATipAndRelaxes() {
+    @Test func gapAppliesAfterATipWithoutRaisingBar() {
         var g = TipGate()
         g.recordShown(at: at(0))
         #expect(g.evaluate(value: 5, topic: "x", situation: .init(), lastAnyRemark: nil, now: at(1)) == .block("tip gap"))
-        #expect(g.requiredValue(now: at(3)) == 4)                // just gave one → the next must be better
-        #expect(g.requiredValue(now: at(11)) == 3)               // back to normal after 10 min
+        #expect(g.requiredValue(now: at(3)) == 3)                // no implicit penalty right after a tip
+        #expect(g.requiredValue(now: at(11)) == 3)
     }
 
-    @Test func escRaisesTheBarAndQuietsTheTopic() {
+    @Test func escDoesNotRaiseBarAndOnlyMuteQuietsTopic() {
         var g = TipGate()
         g.record(.dismissed, topic: "索引", at: at(0))
-        #expect(g.requiredValue(now: at(5)) == 4)
-        #expect(g.evaluate(value: 5, topic: "索引", situation: .init(), lastAnyRemark: nil, now: at(60)) == .block("tip topic dismissed"))
-        #expect(g.evaluate(value: 5, topic: "并发", situation: .init(), lastAnyRemark: nil, now: at(60)) == .allow)
         g.record(.dismissed, topic: "并发", at: at(10))
         g.record(.dismissed, topic: "缓存", at: at(11))
-        #expect(g.requiredValue(now: at(12)) == 5)                // capped at +2
-        #expect(g.requiredValue(now: at(200)) == 3)               // forgotten after 2 h
+        #expect(g.requiredValue(now: at(12)) == 3)               // Esc never raises the bar
+        #expect(g.evaluate(value: 5, topic: "索引", situation: .init(), lastAnyRemark: nil, now: at(60)) == .allow)
+        g.record(.muted, topic: "索引", at: at(15))
+        #expect(g.evaluate(value: 5, topic: "索引", situation: .init(), lastAnyRemark: nil, now: at(60)) == .block("tip topic dismissed"))
+        #expect(g.evaluate(value: 5, topic: "并发", situation: .init(), lastAnyRemark: nil, now: at(60)) == .allow)
+        g.paceOffset = 1
+        #expect(g.requiredValue(now: at(12)) == 4)               // explicit quieter command raises bar
     }
 
     @Test func takingATipUpLowersTheBar() {
         var g = TipGate()
         g.record(.accepted, topic: "x", at: at(0))
         #expect(g.requiredValue(now: at(5)) == 2)
-        g.record(.ignored, topic: "y", at: at(6))                 // no reply: neutral
+        g.record(.ignored, topic: "y", at: at(6))
         #expect(g.requiredValue(now: at(7)) == 2)
-        g.record(.dismissed, topic: "z", at: at(8))               // a later Esc cancels the bonus
-        #expect(g.requiredValue(now: at(9)) == 4)
+        g.record(.dismissed, topic: "z", at: at(8))              // Esc doesn't cancel positive engagement
+        #expect(g.requiredValue(now: at(9)) == 2)
     }
 
     @Test func situationAndOtherRemarks() {
@@ -64,10 +66,11 @@ private func at(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60)
                   gate: gate, reaction: reaction?.rawValue, latencyMs: 1, model: "m")
         }
         var g = TipGate()
-        g.restore([rec(-30, "tip_pause", .dismissed), rec(-20, "keyframe", .dismissed), rec(-10, "tip_stuck", nil, gate: "blocked: x")],
+        g.restore([rec(-30, "tip_pause", .muted), rec(-20, "keyframe", .dismissed), rec(-10, "tip_stuck", nil, gate: "blocked: x")],
                   now: t0)
         #expect(g.shownAt == [at(-30)])
-        #expect(g.requiredValue(now: t0) == 4)
+        #expect(g.requiredValue(now: t0) == 3)
+        #expect(g.evaluate(value: 5, topic: "索引", situation: .init(), lastAnyRemark: nil, now: t0) == .block("tip topic dismissed"))
     }
 }
 

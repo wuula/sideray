@@ -69,13 +69,9 @@ struct TipGate {
     /// Esc on a tip topic → that topic stays quiet this long.
     static let topicQuiet: TimeInterval = 86400
 
-    /// Recently accepted ≥2 tips without a newer dismissal → the user clearly welcomes tips right now.
+    /// Recently accepted ≥2 tips → the user welcomes tips right now.
     private func isWarm(now: Date) -> Bool {
-        let lastDismiss = dismissedAt.filter { now.timeIntervalSince($0) < Self.dismissMemory }.max()
-        let recentAccepted = acceptedAt.filter { t in
-            now.timeIntervalSince(t) < Self.acceptMemory && (lastDismiss.map { t > $0 } ?? true)
-        }
-        return recentAccepted.count >= 2
+        acceptedAt.filter { now.timeIntervalSince($0) < Self.acceptMemory }.count >= 2
     }
 
     func effectiveMinGap(now: Date = Date()) -> TimeInterval {
@@ -91,13 +87,10 @@ struct TipGate {
     }
 
     /// Minimum `value` (1–5) a tip needs right now.
+    /// Never raises implicitly after showing a tip or pressing Esc — only explicit `paceOffset` tightens it.
     func requiredValue(now: Date = Date()) -> Int {
         var r = Self.baseValue
-        let warm = isWarm(now: now)
-        if (!warm && paceOffset == 0) || paceOffset > 0, let last = shownAt.last, now.timeIntervalSince(last) < Self.recentWindow { r += 1 }
-        r += min(2, dismissedAt.filter { now.timeIntervalSince($0) < Self.dismissMemory }.count)
-        if let a = acceptedAt.last, now.timeIntervalSince(a) < Self.acceptMemory,
-           dismissedAt.last.map({ $0 < a }) ?? true {
+        if let a = acceptedAt.last, now.timeIntervalSince(a) < Self.acceptMemory {
             r -= 1
         }
         r += paceOffset
@@ -136,14 +129,14 @@ struct TipGate {
 
     mutating func record(_ reaction: Reaction, topic: String, at now: Date = Date()) {
         switch reaction {
-        case .accepted: acceptedAt.append(now)
-        case .ignored: break   // no reply while working usually means "busy", not "wrong"
-        case .dismissed, .muted:
-            dismissedAt.append(now)
+        case .accepted:
+            acceptedAt.append(now)
+        case .ignored, .dismissed:
+            break   // closing a bubble or not replying never raises thresholds or cools down tips
+        case .muted:
             dismissedTopics.append((topic, now))
         }
         acceptedAt.removeAll { now.timeIntervalSince($0) > Self.acceptMemory }
-        dismissedAt.removeAll { now.timeIntervalSince($0) > Self.dismissMemory }
         dismissedTopics.removeAll { now.timeIntervalSince($0.at) > Self.topicQuiet }
     }
 
