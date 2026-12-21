@@ -65,10 +65,24 @@ enum WatchTrigger: Equatable, Sendable {
 
 /// Pure decision helpers (unit-tested).
 enum WatcherPolicy {
+    /// Routine screen triggers back off gradually across consecutive silent checks (up to 60 s by default),
+    /// preventing idle keyframe churn while keeping priority, tip, chat, and heartbeat triggers responsive.
+    static func effectiveMinInterval(for t: WatchTrigger, base: Double, consecutiveSilents: Int) -> Double {
+        guard base > 0, consecutiveSilents >= 2 else { return base }
+        switch t {
+        case .keyframe, .appSettled:
+            let cap = max(base, 60)
+            return min(base * Double(min(consecutiveSilents, 6)), cap)
+        default:
+            return base
+        }
+    }
+
     /// Should a trigger result in a model call right now?
     static func shouldCall(_ t: WatchTrigger, enabled: Bool, paused: Bool, privacyBlocked: Bool,
                            idleSeconds: Double, idleStop: Double, inFlight: Bool,
-                           sinceLastCall: Double, minInterval: Double, gateCouldAllow: Bool) -> String? {
+                           sinceLastCall: Double, minInterval: Double, gateCouldAllow: Bool,
+                           consecutiveSilents: Int = 0) -> String? {
         if !enabled { return "disabled" }
         if paused { return "paused" }
         if privacyBlocked { return "privacy" }
@@ -77,7 +91,8 @@ enum WatcherPolicy {
         if inFlight { return "in flight" }
         // Tips are rare (a pause or a stuck pattern) and already paced by TipGate; the cost guard is for the
         // routine keyframe stream, which would otherwise swallow most tip moments.
-        if !t.isPriority && !t.isTip && sinceLastCall < minInterval { return "min interval" }
+        let requiredGap = effectiveMinInterval(for: t, base: minInterval, consecutiveSilents: consecutiveSilents)
+        if !t.isPriority && !t.isTip && sinceLastCall < requiredGap { return "min interval" }
         return nil
     }
 
@@ -250,7 +265,11 @@ final class Watcher {
     private(set) var recentObservations: [Observation] = []
     private static let maxObservations = 30
     /// Non-nil when proactive watching is currently paused by the daily call/token cap.
-    private(set) var budgetPausedReason: String?
+    var budgetPausedReason: String? {
+        let cfg = configStore.config.watcher
+        return UsageTracker.shared.budgetBlock(maxDailyCalls: cfg.maxDailyCalls,
+                                               maxDailyTokens: cfg.maxDailyTokens)
+    }
 
     private func recordObservation(trigger: String, app: String, outcome: Observation.Outcome,
                                    summary: String, detail: String? = nil, latencyMs: Int? = nil) {
@@ -312,6 +331,7 @@ final class Watcher {
     private var inFlight = false
     private var pendingPriority: WatchTrigger?
     private var lastCallAt: Date = .distantPast
+    private var consecutiveSilents = 0
     private var settleWork: DispatchWorkItem?
     private var preSendWork: DispatchWorkItem?
     private var heartbeatTask: Task<Void, Never>?
@@ -376,6 +396,7 @@ final class Watcher {
             settleWork?.cancel(); preSendWork?.cancel(); chatWork?.cancel(); switchWork?.cancel(); pauseWork?.cancel()
             deferredWork?.cancel(); deferredWork = nil; deferredRemark = nil
             chatDeadline = nil
+            consecutiveSilents = 0
             recentSights.removeAll()
             if let live { Task { await live.close() } }   // paused = nothing leaves the machine
         }
@@ -413,6 +434,7 @@ final class Watcher {
         noteStuck(ctx)
         if ctx.bundleID != lastBundle {
             lastBundle = ctx.bundleID
+            consecutiveSilents = min(consecutiveSilents, 1)
             settleWork?.cancel()
             let bundle = ctx.bundleID
             let work = DispatchWorkItem { [weak self] in
@@ -514,7 +536,8 @@ final class Watcher {
             gateCouldAllow: trigger.isChat
                 ? companionVerdict(sit).allowed
                 : trigger.isTip ? tips.couldAllow(situation: sit, lastAnyRemark: lastRemarkAt)
-                : gate.couldAllow(maxUrgency: .high, channel: .of(trigger: trigger.name), situation: sit))
+                : gate.couldAllow(maxUrgency: .high, channel: .of(trigger: trigger.name), situation: sit),
+            consecutiveSilents: consecutiveSilents)
         if let skip {
             if skip == "in flight" {
                 // Run right after the current call. Priority triggers win over a waiting tip.
@@ -543,12 +566,10 @@ final class Watcher {
         }
         if let budgetWhy = UsageTracker.shared.budgetBlock(maxDailyCalls: cfg.watcher.maxDailyCalls,
                                                            maxDailyTokens: cfg.watcher.maxDailyTokens) {
-            budgetPausedReason = budgetWhy
             Metrics.log("watcher_skip", ["trigger": trigger.name, "reason": "budget: \(budgetWhy)"])
             recordObservation(trigger: trigger.name, app: safeApp, outcome: .skipped, summary: budgetWhy)
             return
         }
-        budgetPausedReason = nil
         if trigger.isChat { chatDeadline = nil }
         inFlight = true
         lastCallAt = Date()
@@ -662,6 +683,12 @@ final class Watcher {
         // Implicit feedback: the screen shows the user acted on the previous remark → count it as accepted.
         if d.prevHandled == .yes, let p = pending {
             recordReaction(logID: p.id, topic: p.topic, .accepted, implicit: true, tip: p.isTip)
+        }
+
+        if d.speak {
+            consecutiveSilents = 0
+        } else if trigger == .keyframe || trigger == .appSettled {
+            consecutiveSilents = min(consecutiveSilents + 1, 6)
         }
 
         var gateResult = "allowed"

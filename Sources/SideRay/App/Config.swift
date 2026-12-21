@@ -457,9 +457,9 @@ struct WatcherConfig: Codable, Equatable, Sendable {
     /// Max wait for the chat model's `needsDeepLook` second look; on timeout/failure the first verdict stands.
     var deepLookTimeoutSeconds: Double = 12
     /// Daily proactive call cap (0 = unlimited). Never blocks user-initiated chat.
-    var maxDailyCalls: Int = 400
+    var maxDailyCalls: Int = 0
     /// Daily total token cap across proactive checks (0 = unlimited). Never blocks user-initiated chat.
-    var maxDailyTokens: Int = 2_000_000
+    var maxDailyTokens: Int = 0
     /// Friend mode: unprompted small talk at natural moments (optional, off by default).
     var companion = CompanionConfig()
 

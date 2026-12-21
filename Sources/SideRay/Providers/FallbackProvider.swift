@@ -135,7 +135,9 @@ struct FallbackProvider: LLMProvider {
         let winner = Locked<Int?>(nil)
         let aFailed = Locked(false)
         let racers = [a, b]
-        return await withTaskGroup(of: (Int, RacerResult).self) { group in
+        let callCounted = UsageContext.callCounted ?? Locked(false)
+        return await UsageContext.$callCounted.withValue(callCounted) {
+            await withTaskGroup(of: (Int, RacerResult).self) { group in
             for (idx, c) in racers.enumerated() {
                 group.addTask { [firstEventTimeout] in
                     if idx == 1 {
@@ -206,6 +208,7 @@ struct FallbackProvider: LLMProvider {
                 }
             }
             return .failedBeforeOutput(lastError)
+        }
         }
     }
 

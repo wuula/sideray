@@ -309,6 +309,25 @@ import Testing
         #expect(call(.tip(.stuck), idle: 300) == "user idle")
     }
 
+    @Test func silentBackoffSlowsRoutineScreenTriggersOnly() {
+        #expect(WatcherPolicy.effectiveMinInterval(for: .keyframe, base: 10, consecutiveSilents: 0) == 10)
+        #expect(WatcherPolicy.effectiveMinInterval(for: .keyframe, base: 10, consecutiveSilents: 1) == 10)
+        #expect(WatcherPolicy.effectiveMinInterval(for: .keyframe, base: 10, consecutiveSilents: 3) == 30)
+        #expect(WatcherPolicy.effectiveMinInterval(for: .keyframe, base: 10, consecutiveSilents: 10) == 60)
+        #expect(WatcherPolicy.effectiveMinInterval(for: .appSettled, base: 10, consecutiveSilents: 4) == 40)
+        #expect(WatcherPolicy.effectiveMinInterval(for: .heartbeat, base: 10, consecutiveSilents: 6) == 10)
+        #expect(WatcherPolicy.effectiveMinInterval(for: .chat(.ambient), base: 10, consecutiveSilents: 6) == 10)
+        #expect(WatcherPolicy.shouldCall(.keyframe, enabled: true, paused: false, privacyBlocked: false,
+                                         idleSeconds: 5, idleStop: 120, inFlight: false, sinceLastCall: 25,
+                                         minInterval: 10, gateCouldAllow: true, consecutiveSilents: 4) == "min interval")
+        #expect(WatcherPolicy.shouldCall(.keyframe, enabled: true, paused: false, privacyBlocked: false,
+                                         idleSeconds: 5, idleStop: 120, inFlight: false, sinceLastCall: 45,
+                                         minInterval: 10, gateCouldAllow: true, consecutiveSilents: 4) == nil)
+        #expect(WatcherPolicy.shouldCall(.errorText("boom"), enabled: true, paused: false, privacyBlocked: false,
+                                         idleSeconds: 5, idleStop: 120, inFlight: false, sinceLastCall: 1,
+                                         minInterval: 10, gateCouldAllow: true, consecutiveSilents: 6) == nil)
+    }
+
     @Test func userMessageIncludesTriggerAndRecentRemarks() {
         let now = Date()
         let r = WatcherPolicy.RecentRemark(id: 1, line: "先别提交", topic: "提交", urgency: .medium,

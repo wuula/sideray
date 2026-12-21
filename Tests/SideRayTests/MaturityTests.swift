@@ -30,6 +30,15 @@ import Testing
         tracker.resetToday()
         #expect(tracker.today().calls == 0)
         #expect(tracker.budgetBlock(maxDailyCalls: 1, maxDailyTokens: 100) == nil)
+
+        // Hedged secondary racer records tokens without double-counting calls.
+        tracker.record(kind: .watcher, usage: LLMUsage(inputTokens: 1000, outputTokens: 50), countCall: true)
+        tracker.record(kind: .watcher, usage: LLMUsage(inputTokens: 1000, outputTokens: 0), countCall: false)
+        let hedged = tracker.today()
+        #expect(hedged.calls == 1)
+        #expect(hedged.watcherCalls == 1)
+        #expect(hedged.inputTokens == 2000)
+        #expect(hedged.outputTokens == 50)
     }
 
     @Test func tokenFormatting() {
@@ -40,16 +49,16 @@ import Testing
 
     @Test func watcherConfigCapsDefaultAndRoundTrip() throws {
         let def = try ConfigCodec.decode(Data("{}".utf8))
-        #expect(def.watcher.maxDailyCalls == 400)
-        #expect(def.watcher.maxDailyTokens == 2_000_000)
+        #expect(def.watcher.maxDailyCalls == 0)
+        #expect(def.watcher.maxDailyTokens == 0)
 
         var custom = def
         custom.watcher.maxDailyCalls = 150
-        custom.watcher.maxDailyTokens = 0
+        custom.watcher.maxDailyTokens = 500_000
         let encoded = try ConfigCodec.encode(custom)
         let decoded = try ConfigCodec.decode(encoded)
         #expect(decoded.watcher.maxDailyCalls == 150)
-        #expect(decoded.watcher.maxDailyTokens == 0)
+        #expect(decoded.watcher.maxDailyTokens == 500_000)
     }
 }
 

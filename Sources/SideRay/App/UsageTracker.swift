@@ -7,6 +7,9 @@ enum UsageContext {
     /// Fallback input token estimate used when a stream is cancelled early (e.g. Watcher early-exit)
     /// before the provider emits its trailing SSE usage chunk.
     @TaskLocal static var estimatedInputTokens: Int = 0
+    /// Shared across hedged racers so one logical LLM call is only counted once in `calls`/`watcherCalls`,
+    /// while still recording tokens from any racer that actually received HTTP 200.
+    @TaskLocal static var callCounted: Locked<Bool>? = nil
 }
 
 /// Lightweight local daily call & token counter (`~/.sideray/usage.json`).
@@ -43,17 +46,19 @@ final class UsageTracker: Sendable {
         self.url = url
     }
 
-    func record(kind: Kind, usage: LLMUsage, now: Date = Date()) {
+    func record(kind: Kind, usage: LLMUsage, countCall: Bool = true, now: Date = Date()) {
         if Metrics.disabled && url == Self.shared.url { return }
         let day = DailyGoal.dayKey(now)
         let shouldPersist: Bool = state.withLock { s in
             loadIfNeeded(&s)
             var d = s.days[day] ?? DayUsage()
-            d.calls += 1
-            switch kind {
-            case .watcher: d.watcherCalls += 1
-            case .chat: d.chatCalls += 1
-            case .other: break
+            if countCall {
+                d.calls += 1
+                switch kind {
+                case .watcher: d.watcherCalls += 1
+                case .chat: d.chatCalls += 1
+                case .other: break
+                }
             }
             d.inputTokens += max(0, usage.inputTokens)
             d.outputTokens += max(0, usage.outputTokens)
