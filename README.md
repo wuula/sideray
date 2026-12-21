@@ -147,6 +147,11 @@ open build/SideRay.app
 
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, toolchain gotchas, headless self-tests and ground rules.
 
+## Community
+
+- [LINUX DO](https://linux.do/)
+- [GitHub Issues](https://github.com/wuula/sideray/issues)
+
 <details>
 <summary><b>Releasing (maintainers)</b></summary>
 

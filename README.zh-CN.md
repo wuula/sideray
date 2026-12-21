@@ -147,6 +147,11 @@ open build/SideRay.app
 
 欢迎提 Issue 和 PR。开发环境、工具链的坑、不用 GUI 的自检命令和项目约定见 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）。
 
+## 社区（Community）
+
+- [LINUX DO](https://linux.do/)
+- [GitHub Issues](https://github.com/wuula/sideray/issues)
+
 <details>
 <summary><b>发布（维护者）</b></summary>
 
